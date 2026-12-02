@@ -200,6 +200,12 @@ function switchTeacherTab(tab) {
     document.getElementById(map[key].pane)?.classList.toggle('hidden', key !== activeTeacherTab);
   });
 
+  if (activeTeacherTab === 'kahoot') {
+    if (typeof syncTeacherMonitorPlayerListeners === 'function') syncTeacherMonitorPlayerListeners();
+  } else {
+    if (typeof clearMonitorPlayerListeners === 'function') clearMonitorPlayerListeners(null);
+  }
+
   if (activeTeacherTab === 'overview' && typeof renderTeacherReportTable === 'function') {
     renderTeacherReportTable();
   } else if (activeTeacherTab === 'shorts' && typeof renderTeacherShortsManager === 'function') {
@@ -340,10 +346,16 @@ document.addEventListener('click', function(e) {
 });
 
 // Confetti Celebration Burst
+let confettiRafId = null;
+
 function launchConfetti() {
   playSfx('success');
   const canvas = document.getElementById('confettiCanvas');
   if (!canvas) return;
+  if (confettiRafId !== null) {
+    cancelAnimationFrame(confettiRafId);
+    confettiRafId = null;
+  }
   const ctx = canvas.getContext('2d');
   canvas.width = window.innerWidth;
   canvas.height = window.innerHeight;
@@ -379,15 +391,21 @@ function launchConfetti() {
       ctx.restore();
     });
     frame++;
-    if (frame < 110) requestAnimationFrame(draw);
-    else ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (frame < 110) {
+      confettiRafId = requestAnimationFrame(draw);
+    } else {
+      confettiRafId = null;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
   }
-  requestAnimationFrame(draw);
+  confettiRafId = requestAnimationFrame(draw);
 }
 
-function addXpReward(amount, reasonText) {
+function addXpReward(amount, reasonText, options = {}) {
   if (!currentUser) return;
-  currentUser.xp = (currentUser.xp || 0) + amount;
+  const delta = Number(amount || 0);
+  if (!Number.isFinite(delta) || delta === 0) return;
+  currentUser.xp = (currentUser.xp || 0) + delta;
   const xpEl = document.getElementById("userXpCount");
   const badge = document.getElementById("topXpBadge");
   if (xpEl) xpEl.innerText = currentUser.xp.toLocaleString();
@@ -395,7 +413,9 @@ function addXpReward(amount, reasonText) {
     badge.style.transform = "scale(1.18)";
     setTimeout(() => badge.style.transform = "scale(1)", 260);
   }
-  saveCurrentProgress();
+  if (!options || !options.deferSave) {
+    saveCurrentProgress();
+  }
   playSfx('pop');
 }
 
@@ -403,10 +423,81 @@ function addXpReward(amount, reasonText) {
 // 2. DEVICE & MICROSOFT EDGE DETECTION
 // =========================================================
 function detectDeviceAndOS() {
-  const ua = navigator.userAgent || navigator.vendor || window.opera;
-  const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua) || window.innerWidth <= 768;
-  return { isMobile: isMobile, ua: ua };
+  const ua = navigator.userAgent || navigator.vendor || window.opera || "";
+  const isAndroid = /Android/i.test(ua);
+  const isIOS = /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isMobile = isAndroid || isIOS || /webOS|BlackBerry|IEMobile|Opera Mini/i.test(ua) || window.innerWidth <= 767;
+  const isInAppBrowser = /(Line\/|FBAN|FBAV|FB_IAB|Instagram|Messenger|TikTok|BytedanceWebview|musical_ly|; wv\)|\bwv\b|WebView)/i.test(ua);
+  const isOtherBrowsers = /(Edg|EdgA|EdgiOS|OPR|Opera|SamsungBrowser|UCBrowser|YaBrowser|Firefox|FxiOS)/i.test(ua);
+  const isChrome = !isInAppBrowser && !isOtherBrowsers && (
+    (isAndroid && /Chrome\/\d+/i.test(ua)) ||
+    (isIOS && /CriOS\/\d+/i.test(ua)) ||
+    (!isMobile && /Chrome\/\d+/i.test(ua))
+  );
+  return {
+    isMobile: isMobile,
+    isAndroid: isAndroid,
+    isIOS: isIOS,
+    isInAppBrowser: isInAppBrowser,
+    isChrome: isChrome,
+    ua: ua
+  };
 }
+
+let modalScrollLockObserver = null;
+
+function syncBodyScrollLock() {
+  if (!document.body) return;
+  const hasOverlayModal = !!document.querySelector(".modal-backdrop:not(.hidden), .shorts-player-backdrop:not(.hidden)");
+  document.body.classList.toggle("modal-open", hasOverlayModal);
+}
+
+function initModalScrollLockObserver() {
+  if (modalScrollLockObserver || typeof MutationObserver === "undefined") {
+    syncBodyScrollLock();
+    return;
+  }
+  const backdrops = document.querySelectorAll(".modal-backdrop, .shorts-player-backdrop");
+  modalScrollLockObserver = new MutationObserver(() => {
+    syncBodyScrollLock();
+  });
+  backdrops.forEach((el) => {
+    modalScrollLockObserver.observe(el, { attributes: true, attributeFilter: ["class"] });
+  });
+  syncBodyScrollLock();
+}
+
+document.addEventListener("DOMContentLoaded", initModalScrollLockObserver);
+if (document.readyState !== "loading") {
+  initModalScrollLockObserver();
+}
+
+function handleGlobalModalEscapeKey(e) {
+  if (e.key !== "Escape") return;
+  const closers = [
+    ["shortShareModal", () => typeof closeShortShareModal === "function" && closeShortShareModal()],
+    ["avatarCropModal", () => typeof closeAvatarCropModal === "function" && closeAvatarCropModal()],
+    ["shortAllModal", () => typeof closeAllShortsModal === "function" && closeAllShortsModal()],
+    ["shortEditModal", () => typeof closeShortEditModal === "function" && closeShortEditModal()],
+    ["shortUploadModal", () => typeof closeShortUploadModal === "function" && closeShortUploadModal()],
+    ["profileModal", () => typeof closeProfileModal === "function" && closeProfileModal()],
+    ["loginModal", () => typeof closeLoginModal === "function" && closeLoginModal()]
+  ];
+  for (const [id, fn] of closers) {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains("hidden")) {
+      fn();
+      syncBodyScrollLock();
+      return;
+    }
+  }
+}
+
+window.addEventListener("keydown", handleGlobalModalEscapeKey);
+window.addEventListener("resize", () => {
+  syncBodyScrollLock();
+});
 
 let edgeVoiceCheckTimer = null;
 
@@ -419,41 +510,100 @@ function hasThaiSpeechVoice() {
   return voices.some(v => v && typeof v.lang === 'string' && v.lang.toLowerCase().includes('th'));
 }
 
+function showBrowserVoiceModal(dev) {
+  const modal = document.getElementById("edgeEnforceModal");
+  if (!modal) return;
+  const info = dev || detectDeviceAndOS();
+  const titleEl = document.getElementById("edgeModalTitle");
+  const descEl = document.getElementById("edgeModalDesc");
+  const deskWrap = document.getElementById("edgeDesktopActions");
+  const mobWrap = document.getElementById("edgeMobileActions");
+
+  if (info.isMobile) {
+    if (titleEl) titleEl.innerText = "เบราว์เซอร์นี้ไม่รองรับเสียงบรรยายภาษาไทย";
+    if (descEl) {
+      descEl.innerHTML = info.isInAppBrowser
+        ? "ขณะนี้คุณเปิดผ่านเบราว์เซอร์ในแอป (In-App Browser) ซึ่งไม่รองรับเสียงบรรยายภาษาไทย แนะนำให้เปิดผ่าน <b>Google Chrome</b> หรือแอป <b>Google</b> เพื่อให้เสียงบรรยายทำงานได้สมบูรณ์"
+        : "เบราว์เซอร์มือถือปัจจุบันไม่รองรับเสียงบรรยายภาษาไทย แนะนำให้เปิดผ่าน <b>Google Chrome</b> หรือแอป <b>Google</b> เพื่อให้เสียงบรรยายทำงานได้อย่างคมชัด";
+    }
+    if (deskWrap) deskWrap.classList.add("hidden");
+    if (mobWrap) mobWrap.classList.remove("hidden");
+  } else {
+    if (titleEl) titleEl.innerText = "แนะนำให้เปิดใน Microsoft Edge";
+    if (descEl) {
+      descEl.innerHTML = "เพื่อให้เสียงบรรยายภาษาไทยทำงานได้อย่างคมชัด แนะนำให้เปิดผ่าน <b>Microsoft Edge</b>";
+    }
+    if (deskWrap) deskWrap.classList.remove("hidden");
+    if (mobWrap) mobWrap.classList.add("hidden");
+  }
+
+  modal.classList.remove("hidden");
+  syncBodyScrollLock();
+}
+
 function checkEdgeEnforcement() {
   const modal = document.getElementById("edgeEnforceModal");
   const dev = detectDeviceAndOS();
-  if (dev.isMobile) {
-    if (modal) modal.classList.add("hidden");
-    return;
-  }
+  clearTimeout(edgeVoiceCheckTimer);
+
   if (sessionStorage.getItem("edge_dismissed")) {
     if (modal) modal.classList.add("hidden");
+    syncBodyScrollLock();
     return;
   }
 
-  // If browser already has a Thai TTS voice (e.g. Chrome Google ภาษาไทย, Safari Kanya, Edge Premwadee), skip modal completely
+  // Mobile branch: detect missing TTS / In-App Browser / missing Thai voice after async load
+  if (dev.isMobile) {
+    if (!('speechSynthesis' in window) || dev.isInAppBrowser) {
+      showBrowserVoiceModal(dev);
+      return;
+    }
+    if (hasThaiSpeechVoice()) {
+      if (modal) modal.classList.add("hidden");
+      syncBodyScrollLock();
+      return;
+    }
+    edgeVoiceCheckTimer = setTimeout(() => {
+      if (sessionStorage.getItem("edge_dismissed")) {
+        if (modal) modal.classList.add("hidden");
+        syncBodyScrollLock();
+        return;
+      }
+      if (!hasThaiSpeechVoice()) {
+        showBrowserVoiceModal(dev);
+      } else if (modal) {
+        modal.classList.add("hidden");
+        syncBodyScrollLock();
+      }
+    }, 1500);
+    return;
+  }
+
+  // Desktop branch: preserve Microsoft Edge guidance when Thai TTS voice is missing
   if (hasThaiSpeechVoice()) {
     if (modal) modal.classList.add("hidden");
+    syncBodyScrollLock();
     return;
   }
 
   const isEdge = dev.ua.indexOf("Edg/") > -1;
   if (isEdge) {
     if (modal) modal.classList.add("hidden");
+    syncBodyScrollLock();
     return;
   }
 
   // Wait asynchronously for speechSynthesis voices to populate (important in Chrome/Chromium)
-  clearTimeout(edgeVoiceCheckTimer);
   edgeVoiceCheckTimer = setTimeout(() => {
     if (hasThaiSpeechVoice() || sessionStorage.getItem("edge_dismissed")) {
       if (modal) modal.classList.add("hidden");
+      syncBodyScrollLock();
       return;
     }
     const voicesNow = ('speechSynthesis' in window) ? (window.speechSynthesis.getVoices() || []) : [];
     // Show guidance only when the browser has initialized voices and truly lacks Thai voice support
     if (voicesNow.length > 0 && !hasThaiSpeechVoice()) {
-      if (modal) modal.classList.remove("hidden");
+      showBrowserVoiceModal(dev);
     }
   }, 1500);
 }
@@ -463,9 +613,57 @@ function openInMicrosoftEdge() {
   window.location.href = "microsoft-edge:" + currentUrl;
 }
 
+function openInMobileChrome() {
+  const dev = detectDeviceAndOS();
+  const currentUrl = window.location.href;
+  const isHttps = window.location.protocol === "https:";
+  const scheme = isHttps ? "https" : "http";
+  const hostPath = window.location.host + window.location.pathname + window.location.search + window.location.hash;
+
+  if (!window.location.host) {
+    copyTextToClipboard(currentUrl);
+    showToast("คัดลอกลิงก์หน้าเว็บแล้ว กรุณาวางเปิดใน Google Chrome", "info");
+    return;
+  }
+
+  if (dev.isAndroid) {
+    const fallbackUrl = encodeURIComponent(currentUrl);
+    window.location.href = `intent://${hostPath}#Intent;scheme=${scheme};package=com.android.chrome;S.browser_fallback_url=${fallbackUrl};end`;
+  } else if (dev.isIOS) {
+    const chromeScheme = isHttps ? "googlechromes://" : "googlechrome://";
+    window.location.href = `${chromeScheme}${hostPath}`;
+  } else {
+    copyTextToClipboard(currentUrl);
+    showToast("คัดลอกลิงก์หน้าเว็บแล้ว สามารถวางเปิดใน Google Chrome ได้ทันที", "info");
+  }
+}
+
+async function openInMobileGoogle() {
+  const dev = detectDeviceAndOS();
+  const currentUrl = window.location.href;
+  const isHttps = window.location.protocol === "https:";
+  const scheme = isHttps ? "https" : "http";
+  const hostPath = window.location.host + window.location.pathname + window.location.search + window.location.hash;
+
+  await copyTextToClipboard(currentUrl);
+  showToast("คัดลอกลิงก์แล้ว กำลังเปิดแอป Google (หากไม่เด้งอัตโนมัติ สามารถวางลิงก์ใน Chrome ได้ทันที)", "info");
+
+  if (!window.location.host) return;
+
+  if (dev.isAndroid) {
+    const fallbackUrl = encodeURIComponent(currentUrl);
+    window.location.href = `intent://${hostPath}#Intent;scheme=${scheme};package=com.google.android.googlequicksearchbox;S.browser_fallback_url=${fallbackUrl};end`;
+  } else if (dev.isIOS) {
+    window.location.href = "googleapp://";
+  }
+}
+
 function dismissEdgeModal() {
+  clearTimeout(edgeVoiceCheckTimer);
   sessionStorage.setItem("edge_dismissed", "1");
-  document.getElementById("edgeEnforceModal").classList.add("hidden");
+  const modal = document.getElementById("edgeEnforceModal");
+  if (modal) modal.classList.add("hidden");
+  syncBodyScrollLock();
 }
 
 // =========================================================
@@ -580,8 +778,60 @@ const safeStorage = {
 };
 
 const SAFE_AVATAR_DATA_URL_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const SAFE_HTTPS_URL_RE = /^https:\/\/[^\s"'<>]+$/i;
+
+function isSafeAvatarUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) return false;
+  const trimmed = url.trim();
+  if (SAFE_HTTPS_URL_RE.test(trimmed)) return true;
+  return trimmed.length <= 250000 && SAFE_AVATAR_DATA_URL_RE.test(trimmed);
+}
+
 function isSafeAvatarDataUrl(url) {
-  return typeof url === 'string' && url.length <= 250000 && SAFE_AVATAR_DATA_URL_RE.test(url);
+  return isSafeAvatarUrl(url);
+}
+
+function injectCloudinaryTransform(rawUrl, uploadMarker, transformStr) {
+  const url = String(rawUrl || "").trim();
+  if (!url || !url.includes("res.cloudinary.com/")) return url;
+  const idx = url.indexOf(uploadMarker);
+  if (idx === -1) return url;
+  const afterMarker = url.slice(idx + uploadMarker.length);
+  const firstSeg = (afterMarker.split("/")[0] || "").trim();
+  // Detect if Cloudinary transformation parameters already exist right after /upload/
+  const hasTransform = Boolean(
+    firstSeg &&
+    !/^v\d+$/i.test(firstSeg) &&
+    /(?:^|,)(?:c|w|h|f|q|fps|vc|ac|ar|g|so|eo|du|br|dpr|e|l|t)_[^/,]+/i.test(firstSeg)
+  );
+  if (hasTransform) return url;
+  return `${url.slice(0, idx + uploadMarker.length)}${transformStr}/${afterMarker}`;
+}
+
+function getShortThumbSrc(item) {
+  if (!item || typeof item !== 'object') return "";
+  if (typeof item.thumbUrl === 'string' && isSafeAvatarUrl(item.thumbUrl)) {
+    const cleanThumb = item.thumbUrl.trim();
+    return SAFE_HTTPS_URL_RE.test(cleanThumb)
+      ? injectCloudinaryTransform(cleanThumb, "/image/upload/", "f_auto,q_auto,w_360,c_limit")
+      : cleanThumb;
+  }
+  if (typeof item.thumbDataUrl === 'string' && isSafeAvatarUrl(item.thumbDataUrl)) {
+    return item.thumbDataUrl.trim();
+  }
+  return "";
+}
+
+function getShortVideoSrc(item) {
+  if (!item || typeof item !== 'object') return "";
+  const candidate = item.videoUrl || item.cloudUrl || "";
+  if (typeof candidate !== 'string' || !SAFE_HTTPS_URL_RE.test(candidate.trim())) return "";
+  const cleanUrl = candidate.trim();
+  const w = Number(item.width || 480);
+  const h = Number(item.height || 854);
+  const sizePart = (h >= w) ? "c_limit,w_480,h_854" : "c_limit,w_854,h_480";
+  const videoTransform = `${sizePart},fps_30,vc_h264,ac_aac,q_auto:good,f_mp4`;
+  return injectCloudinaryTransform(cleanUrl, "/video/upload/", videoTransform);
 }
 
 function hashPassword(raw) {
@@ -672,9 +922,12 @@ function createEmptyUnitsMap() {
 
 function normalizeUserRecord(u) {
   if (!u || typeof u !== 'object') return createDefaultUnauthUser();
+  if (!u.uid && u.email && u.email !== "guest@example.com") {
+    u.uid = u.uid || "";
+  }
   if (!u.units || typeof u.units !== 'object') u.units = {};
   for (let i = 1; i <= 5; i++) {
-    const prev = u.units[i] || {};
+    const prev = u.units[i] || u.units[String(i)] || {};
     u.units[i] = {
       preScore: typeof prev.preScore === 'number' ? prev.preScore : null,
       postScore: typeof prev.postScore === 'number' ? prev.postScore : null,
@@ -718,25 +971,77 @@ function normalizeUserRecord(u) {
     if (typeof u.dailyQuests.shortSocial !== 'number') u.dailyQuests.shortSocial = 0;
   }
   if (!Array.isArray(u.watchedShortsToday)) u.watchedShortsToday = [];
-  u.avatarDataUrl = isSafeAvatarDataUrl(u.avatarDataUrl) ? u.avatarDataUrl : "";
+
+  const resolvedAvatar = isSafeAvatarUrl(u.avatarUrl)
+    ? u.avatarUrl.trim()
+    : (isSafeAvatarUrl(u.avatarDataUrl) ? u.avatarDataUrl.trim() : "");
+  u.avatarUrl = resolvedAvatar;
+  u.avatarDataUrl = resolvedAvatar;
   return u;
 }
 
-// =========================================================
-// CLOUD SYNC ADAPTER CONFIGURATION (Firebase + Local Fallback)
-// วิธีเปิดใช้งาน Cloud Sync:
-// 1. นำเข้า Firebase SDK v10 (compat) ใน index.html ก่อน app.js
-// 2. นำค่า firebaseConfig จาก Firebase Console มาใส่ด้านล่างให้ครบ
-// =========================================================
-const FIREBASE_CONFIG = {
-  apiKey: "",            // ใส่ Firebase Web API Key
-  authDomain: "",        // เช่น "hellocode-edu.firebaseapp.com"
-  projectId: "",         // เช่น "hellocode-edu"
-  storageBucket: "",     // เช่น "hellocode-edu.appspot.com"
-  messagingSenderId: "", // ใส่ Messaging Sender ID
-  appId: ""              // ใส่ Firebase App ID
-};
+function buildCloudUserPayload(u) {
+  const norm = normalizeUserRecord({ ...u });
+  const unitsPlain = {};
+  for (let i = 1; i <= 5; i++) {
+    unitsPlain[String(i)] = { ...norm.units[i] };
+  }
+  const safeHttpsAvatar = (typeof norm.avatarUrl === 'string' && SAFE_HTTPS_URL_RE.test(norm.avatarUrl))
+    ? norm.avatarUrl
+    : "";
+  return {
+    uid: norm.uid || "",
+    email: String(norm.email || "").trim().toLowerCase(),
+    name: norm.name || "ผู้ใช้งาน",
+    year: norm.role === 'teacher' ? "ครูผู้สอน" : (norm.year || "ปวช.1"),
+    role: norm.role === 'teacher' ? "teacher" : "student",
+    avatarUrl: safeHttpsAvatar,
+    xp: Number(norm.xp || 0),
+    currentUnit: Number(norm.currentUnit || 1),
+    currentTopicIdx: Number(norm.currentTopicIdx || 0),
+    currentTopic: norm.currentTopic || "1.1 ยุคและระดับของภาษาคอมพิวเตอร์",
+    units: unitsPlain,
+    likedShorts: Array.isArray(norm.likedShorts) ? norm.likedShorts : [],
+    activityHistory: Array.isArray(norm.activityHistory) ? norm.activityHistory.slice(-80) : [],
+    badges: Array.isArray(norm.badges) ? norm.badges : [],
+    claimedLabXp: Array.isArray(norm.claimedLabXp) ? norm.claimedLabXp : [],
+    watchedShortsAllTime: Array.isArray(norm.watchedShortsAllTime) ? norm.watchedShortsAllTime : [],
+    commentedShortsCount: Number(norm.commentedShortsCount || 0),
+    sharedShortsCount: Number(norm.sharedShortsCount || 0),
+    kahootGamesPlayed: Number(norm.kahootGamesPlayed || 0),
+    completedTeacherQuests: Array.isArray(norm.completedTeacherQuests) ? norm.completedTeacherQuests : [],
+    customRewards: Array.isArray(norm.customRewards) ? norm.customRewards : [],
+    streak: norm.streak || { count: 0, lastDate: "" },
+    dailyQuests: norm.dailyQuests || { date: "", login: false, studyOrQuiz: 0, playLabs: 0, watchShorts: 0, shortSocial: 0, bonusClaimed: false },
+    watchedShortsToday: Array.isArray(norm.watchedShortsToday) ? norm.watchedShortsToday : [],
+    updatedAt: (window.HelloCodeFirebase && typeof window.HelloCodeFirebase.serverTimestamp === 'function')
+      ? window.HelloCodeFirebase.serverTimestamp()
+      : Date.now()
+  };
+}
 
+function buildPublicLeaderboardPayload(u) {
+  const norm = normalizeUserRecord({ ...u });
+  const safeHttpsAvatar = (typeof norm.avatarUrl === 'string' && SAFE_HTTPS_URL_RE.test(norm.avatarUrl))
+    ? norm.avatarUrl
+    : "";
+  return {
+    uid: norm.uid || "",
+    name: norm.name || "ผู้ใช้งาน",
+    year: norm.role === 'teacher' ? "ครูผู้สอน" : (norm.year || "ปวช.1"),
+    role: norm.role === 'teacher' ? "teacher" : "student",
+    xp: Math.max(0, Math.round(Number(norm.xp || 0))),
+    avatarUrl: safeHttpsAvatar,
+    updatedAt: (window.HelloCodeFirebase && typeof window.HelloCodeFirebase.serverTimestamp === 'function')
+      ? window.HelloCodeFirebase.serverTimestamp()
+      : Date.now()
+  };
+}
+
+// =========================================================
+// CLOUD SYNC ADAPTER (Firebase Single Source of Truth + Local Demo Fallback)
+// การตั้งค่า Firebase ถูกแยกไว้ในไฟล์ js/firebase-config.js
+// =========================================================
 function generateCryptoSalt(byteLen = 16) {
   try {
     if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
@@ -757,14 +1062,12 @@ async function computeSaltedDigest(salt, value) {
       return "sha256_" + Array.from(new Uint8Array(hashBuf), b => b.toString(16).padStart(2, '0')).join('');
     }
   } catch (e) {}
-  // Fallback multi-round salted mixer when WebCrypto subtle is unavailable (e.g. insecure file://)
   let h1 = hashPassword(input);
   let h2 = hashPassword(input.split('').reverse().join('') + salt);
   return `salted_${h1}_${h2}`;
 }
 
 // Pre-hashed institution Admin Setup digest (never store plaintext admin codes in source).
-// Replace with await computeSaltedDigest(ADMIN_SETUP_SALT, "YOUR-NEW-CODE") when deploying to a school.
 const ADMIN_SETUP_SALT = "hc_inst_salt_v1_9f4a";
 const ADMIN_SETUP_HASH_SHA256 = "sha256_1cbdcd989aad0159abbe60966aa069f645ecc4f61a89ec531ae330012c7cefb5";
 const ADMIN_SETUP_HASH_FALLBACK = "salted_h_hnclc6_h_138zq7s";
@@ -780,8 +1083,72 @@ async function verifyAdminSetupCode(rawCode) {
 }
 
 function isSafeCloudVideoUrl(url) {
-  return typeof url === 'string' && /^https:\/\/[^\s"'<>]+$/i.test(url.trim());
+  return typeof url === 'string' && SAFE_HTTPS_URL_RE.test(url.trim());
 }
+
+function toTimestampMs(ts) {
+  if (!ts) return 0;
+  if (typeof ts === 'number') return ts;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+  return 0;
+}
+
+const cloudRealtimeState = {
+  usersMap: {},
+  shareDirectory: [],
+  topLeaderboard: [],
+  quests: [],
+  shorts: [],
+  sharedInbox: [],
+  activeShortComments: [],
+  activeCommentsShortId: null,
+  pendingSaveTimer: null,
+  pendingSavePatch: null,
+  pendingSaveFull: false,
+  cloudWriteInFlight: 0,
+  lastCloudFlushTs: 0,
+  unsub: {
+    currentUser: null,
+    allUsers: null,
+    leaderboard: null,
+    quests: null,
+    shorts: null,
+    inbox: null,
+    comments: null
+  }
+};
+
+function mapFirebaseAuthErrorThai(err) {
+  const code = (err && err.code) ? String(err.code) : "";
+  switch (code) {
+    case "auth/user-not-found":
+    case "auth/invalid-credential":
+    case "auth/invalid-login-credentials":
+      return "อีเมลหรือรหัสผ่านไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง";
+    case "auth/wrong-password":
+      return "รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง";
+    case "auth/email-already-in-use":
+      return "อีเมลนี้ถูกลงทะเบียนในระบบ Cloud แล้ว กรุณาใช้แท็บ 'เข้าสู่ระบบ'";
+    case "auth/weak-password":
+      return "รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร";
+    case "auth/invalid-email":
+      return "รูปแบบอีเมลไม่ถูกต้อง";
+    case "auth/too-many-requests":
+      return "พยายามเข้าสู่ระบบหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่";
+    case "auth/network-request-failed":
+      return "ไม่สามารถเชื่อมต่ออินเทอร์เน็ตได้ กรุณาตรวจสอบสัญญาณเครือข่าย";
+    case "auth/requires-recent-login":
+      return "เพื่อความปลอดภัย กรุณาออกจากระบบแล้วเข้าสู่ระบบใหม่อีกครั้งก่อนเปลี่ยนรหัสผ่าน";
+    default:
+      return (err && err.message) ? err.message : "เกิดข้อผิดพลาดในการเชื่อมต่อระบบยืนยันตัวตน";
+  }
+}
+
+const CLOUDINARY_FALLBACK_CONFIG = {
+  cloudName: "ใส่_CLOUD_NAME_ของคุณตรงนี้",
+  uploadPreset: "ใส่_UPLOAD_PRESET_NAME_ของคุณตรงนี้"
+};
 
 const DataService = {
   Cloud: {
@@ -791,33 +1158,106 @@ const DataService = {
     _db: null,
     _storage: null,
 
+    _uploadToCloudinary(blob, resourceType = "auto", onProgress = null, folder = "", fileName = "") {
+      return new Promise((resolve, reject) => {
+        const cfg = (window.HELLOCODE_CLOUDINARY_CONFIG && typeof window.HELLOCODE_CLOUDINARY_CONFIG === "object")
+          ? window.HELLOCODE_CLOUDINARY_CONFIG
+          : CLOUDINARY_FALLBACK_CONFIG;
+        const cloudName = String((cfg && cfg.cloudName) || "").trim();
+        const uploadPreset = String((cfg && cfg.uploadPreset) || "").trim();
+        const isPlaceholder = (v) => !v || /ใส่_|YOUR_|REPLACE_|PUT_|EXAMPLE/i.test(v);
+
+        if (isPlaceholder(cloudName) || isPlaceholder(uploadPreset)) {
+          reject(new Error("ยังไม่ได้ตั้งค่า Cloudinary (cloudName / uploadPreset) กรุณากรอกค่าใน js/firebase-config.js หรือ CLOUDINARY_FALLBACK_CONFIG ก่อนอัปโหลด"));
+          return;
+        }
+        if (!blob) {
+          reject(new Error("ไม่พบข้อมูลไฟล์สำหรับอัปโหลดไปยัง Cloudinary"));
+          return;
+        }
+
+        const safeResourceType = resourceType || "auto";
+        const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${safeResourceType}/upload`;
+        const safeFileName = String(fileName || "").trim() || (safeResourceType === "video" ? "short.mp4" : "image.jpg");
+
+        const formData = new FormData();
+        formData.append("file", blob, safeFileName);
+        formData.append("upload_preset", uploadPreset);
+        if (folder && String(folder).trim()) {
+          formData.append("folder", String(folder).trim());
+        }
+
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", endpoint, true);
+
+        xhr.upload.onprogress = (ev) => {
+          if (typeof onProgress === "function" && ev.lengthComputable && ev.total > 0) {
+            const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+            onProgress(pct, ev.loaded, ev.total);
+          }
+        };
+
+        xhr.onload = () => {
+          let res = null;
+          try {
+            res = JSON.parse(xhr.responseText || "{}");
+          } catch (e) {}
+
+          if (xhr.status >= 200 && xhr.status < 300 && res && res.secure_url) {
+            if (typeof onProgress === "function") {
+              onProgress(100, blob.size || 0, blob.size || 0);
+            }
+            resolve({
+              url: res.secure_url,
+              publicId: String(res.public_id || "")
+            });
+            return;
+          }
+
+          const rawMsg = (res && res.error && res.error.message) ? String(res.error.message) : "";
+          if (/unsigned|upload preset/i.test(rawMsg)) {
+            reject(new Error("Upload Preset ของ Cloudinary ไม่ถูกต้องหรือไม่ได้ตั้งเป็นโหมด Unsigned กรุณาตรวจสอบค่า uploadPreset ใน Cloudinary"));
+          } else if (/file size|too large|maximum/i.test(rawMsg) || xhr.status === 413) {
+            reject(new Error("ไฟล์มีขนาดใหญ่เกินขีดจำกัดที่ Cloudinary อนุญาต กรุณาลดขนาดไฟล์แล้วลองใหม่"));
+          } else if (/cloud_name|invalid cloud/i.test(rawMsg) || xhr.status === 404) {
+            reject(new Error("ไม่พบ Cloud Name นี้บน Cloudinary กรุณาตรวจสอบค่า cloudName ให้ถูกต้อง"));
+          } else if (rawMsg) {
+            reject(new Error(`อัปโหลดไปยัง Cloudinary ไม่สำเร็จ: ${rawMsg}`));
+          } else {
+            reject(new Error(`อัปโหลดไปยัง Cloudinary ไม่สำเร็จ (HTTP ${xhr.status})`));
+          }
+        };
+
+        xhr.onerror = () => {
+          reject(new Error("ไม่สามารถเชื่อมต่อ Cloudinary ได้ กรุณาตรวจสอบสัญญาณอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง"));
+        };
+        xhr.ontimeout = () => {
+          reject(new Error("หมดเวลาการเชื่อมต่อขณะอัปโหลดไฟล์ไปยัง Cloudinary กรุณาลองใหม่อีกครั้ง"));
+        };
+        xhr.onabort = () => {
+          reject(new Error("ยกเลิกการอัปโหลดไฟล์ไปยัง Cloudinary แล้ว"));
+        };
+
+        xhr.send(formData);
+      });
+    },
+
     isConfigured() {
-      return Boolean(
-        FIREBASE_CONFIG &&
-        typeof FIREBASE_CONFIG.apiKey === 'string' && FIREBASE_CONFIG.apiKey.trim().length > 5 &&
-        typeof FIREBASE_CONFIG.projectId === 'string' && FIREBASE_CONFIG.projectId.trim().length > 2 &&
-        typeof FIREBASE_CONFIG.authDomain === 'string' && FIREBASE_CONFIG.authDomain.trim().length > 4 &&
-        typeof window.firebase !== 'undefined'
-      );
+      return Boolean(window.HelloCodeFirebase && window.HelloCodeFirebase.isConfigured());
     },
 
     init() {
-      if (this._initialized) return { mode: this._db ? 'firebase' : 'local' };
-      this._initialized = true;
-      if (!this.isConfigured()) return { mode: 'local' };
-      try {
-        this._app = (window.firebase.apps && window.firebase.apps.length)
-          ? window.firebase.app()
-          : window.firebase.initializeApp(FIREBASE_CONFIG);
-        if (typeof window.firebase.auth === 'function') this._auth = window.firebase.auth();
-        if (typeof window.firebase.firestore === 'function') this._db = window.firebase.firestore();
-        if (typeof window.firebase.storage === 'function') this._storage = window.firebase.storage();
+      if (this._initialized && window.HelloCodeFirebase) {
         return { mode: this._db ? 'firebase' : 'local' };
-      } catch (err) {
-        console.warn("Firebase init failed, switching to Local Fallback:", err);
-        this._db = null;
-        return { mode: 'local', error: err.message };
       }
+      this._initialized = true;
+      if (!window.HelloCodeFirebase) return { mode: 'local' };
+      const res = window.HelloCodeFirebase.init();
+      this._app = window.HelloCodeFirebase.getApp();
+      this._auth = window.HelloCodeFirebase.getAuth();
+      this._db = window.HelloCodeFirebase.getDb();
+      this._storage = window.HelloCodeFirebase.getStorage();
+      return res;
     },
 
     getBackendMode() {
@@ -825,147 +1265,830 @@ const DataService = {
       return res.mode;
     },
 
+    isCloudActive() {
+      return this.getBackendMode() === 'firebase' && Boolean(this._db && this._auth);
+    },
+
+    unsubscribeKey(key) {
+      if (key === "shorts" && this._shortsRenderTimer) {
+        clearTimeout(this._shortsRenderTimer);
+        this._shortsRenderTimer = null;
+      }
+      if (cloudRealtimeState.unsub[key]) {
+        try { cloudRealtimeState.unsub[key](); } catch (e) {}
+        cloudRealtimeState.unsub[key] = null;
+      }
+    },
+
+    unsubscribeUserScopedListeners() {
+      this.unsubscribeKey("currentUser");
+      this.unsubscribeKey("allUsers");
+      this.unsubscribeKey("inbox");
+      cloudRealtimeState.usersMap = {};
+      cloudRealtimeState.sharedInbox = [];
+    },
+
+    async fetchUserByUid(uid) {
+      if (!uid || !this.isCloudActive()) return null;
+      try {
+        const doc = await this._db.collection("users").doc(uid).get();
+        if (!doc.exists) return null;
+        return normalizeUserRecord({ uid: doc.id, ...doc.data() });
+      } catch (err) {
+        console.warn("Cloud fetchUserByUid error:", err);
+        return null;
+      }
+    },
+
     async fetchUserByEmail(email) {
       const cleanEmail = String(email || "").trim().toLowerCase();
-      if (!cleanEmail || this.getBackendMode() !== 'firebase' || !this._db) return null;
+      if (!cleanEmail || !this.isCloudActive()) return null;
       try {
-        const doc = await this._db.collection("users").doc(cleanEmail).get();
-        if (!doc.exists) return null;
-        const data = normalizeUserRecord(doc.data());
-        const db = DataService.Users.getAll();
-        db[cleanEmail] = data;
-        safeStorage.setItem("c_edu_db_users_v4", JSON.stringify(db));
-        return data;
+        const snap = await this._db.collection("users").where("email", "==", cleanEmail).limit(1).get();
+        if (snap.empty) return null;
+        const doc = snap.docs[0];
+        return normalizeUserRecord({ uid: doc.id, ...doc.data() });
       } catch (err) {
-        console.warn("Cloud fetchUserByEmail fallback to local:", err);
+        console.warn("Cloud fetchUserByEmail error:", err);
         return null;
+      }
+    },
+
+    async syncPublicLeaderboard(user) {
+      if (!user || !user.uid || !this.isCloudActive()) return false;
+      try {
+        const pubPayload = buildPublicLeaderboardPayload(user);
+        await this._db.collection("leaderboard_public").doc(user.uid).set(pubPayload, { merge: true });
+        return true;
+      } catch (err) {
+        console.warn("Cloud syncPublicLeaderboard error:", err);
+        return false;
       }
     },
 
     async syncUser(user) {
-      if (!user || !user.email || user.role === 'teacher') return false;
-      if (this.getBackendMode() !== 'firebase' || !this._db) return false;
+      if (!user || !user.uid || !this.isCloudActive()) return false;
+      cloudRealtimeState.cloudWriteInFlight++;
+      cloudRealtimeState.lastCloudFlushTs = Date.now();
       try {
-        await this._db.collection("users").doc(user.email.toLowerCase()).set(normalizeUserRecord({ ...user }), { merge: true });
+        const payload = buildCloudUserPayload(user);
+        const pubPayload = buildPublicLeaderboardPayload(user);
+        await this._db.collection("users").doc(user.uid).set(payload, { merge: true });
+        await this._db.collection("leaderboard_public").doc(user.uid).set(pubPayload, { merge: true }).catch((e) => {
+          console.warn("Cloud syncUser leaderboard_public error:", e);
+        });
         return true;
       } catch (err) {
-        console.warn("Cloud syncUser fallback to local:", err);
+        console.warn("Cloud syncUser error:", err);
         return false;
+      } finally {
+        cloudRealtimeState.cloudWriteInFlight = Math.max(0, cloudRealtimeState.cloudWriteInFlight - 1);
       }
+    },
+
+    async updateUserFields(uid, patch) {
+      if (!uid || !patch || !this.isCloudActive()) return false;
+      cloudRealtimeState.cloudWriteInFlight++;
+      cloudRealtimeState.lastCloudFlushTs = Date.now();
+      const syncPublicFromPatch = async () => {
+        const hasPublicChange = ["name", "year", "role", "xp", "avatarUrl"].some(k => Object.prototype.hasOwnProperty.call(patch, k));
+        if (!hasPublicChange) return;
+        try {
+          if (currentUser && currentUser.uid === uid) {
+            await this.syncPublicLeaderboard({ ...currentUser, ...patch, uid });
+          } else {
+            const pubPatch = { updatedAt: window.HelloCodeFirebase.serverTimestamp() };
+            if (Object.prototype.hasOwnProperty.call(patch, "name")) pubPatch.name = patch.name || "ผู้ใช้งาน";
+            if (Object.prototype.hasOwnProperty.call(patch, "year")) pubPatch.year = patch.year || "ปวช.1";
+            if (Object.prototype.hasOwnProperty.call(patch, "role")) pubPatch.role = patch.role === 'teacher' ? 'teacher' : 'student';
+            if (Object.prototype.hasOwnProperty.call(patch, "xp")) pubPatch.xp = Math.max(0, Math.round(Number(patch.xp || 0)));
+            if (Object.prototype.hasOwnProperty.call(patch, "avatarUrl")) {
+              pubPatch.avatarUrl = (typeof patch.avatarUrl === 'string' && SAFE_HTTPS_URL_RE.test(patch.avatarUrl)) ? patch.avatarUrl : "";
+            }
+            await this._db.collection("leaderboard_public").doc(uid).update(pubPatch);
+          }
+        } catch (e) {
+          console.warn("Cloud updateUserFields leaderboard_public sync warning:", e);
+        }
+      };
+      try {
+        const safePatch = { ...patch };
+        delete safePatch.passwordHash;
+        safePatch.updatedAt = window.HelloCodeFirebase.serverTimestamp();
+        await this._db.collection("users").doc(uid).update(safePatch);
+        await syncPublicFromPatch();
+        return true;
+      } catch (err) {
+        console.warn("Cloud updateUserFields fallback to set-merge:", err);
+        try {
+          const safePatch = { ...patch };
+          delete safePatch.passwordHash;
+          safePatch.updatedAt = window.HelloCodeFirebase.serverTimestamp();
+          await this._db.collection("users").doc(uid).set(safePatch, { merge: true });
+          await syncPublicFromPatch();
+          return true;
+        } catch (e2) {
+          return false;
+        }
+      } finally {
+        cloudRealtimeState.cloudWriteInFlight = Math.max(0, cloudRealtimeState.cloudWriteInFlight - 1);
+      }
+    },
+
+    async incrementUserXp(uid, delta) {
+      if (!uid || !delta || !this.isCloudActive()) return false;
+      const intDelta = Math.round(Number(delta || 0));
+      if (!intDelta) return false;
+      cloudRealtimeState.cloudWriteInFlight++;
+      cloudRealtimeState.lastCloudFlushTs = Date.now();
+      try {
+        await this._db.collection("users").doc(uid).update({
+          xp: window.HelloCodeFirebase.increment(intDelta),
+          updatedAt: window.HelloCodeFirebase.serverTimestamp()
+        });
+        await this._db.collection("leaderboard_public").doc(uid).update({
+          xp: window.HelloCodeFirebase.increment(intDelta),
+          updatedAt: window.HelloCodeFirebase.serverTimestamp()
+        }).catch(() => {
+          if (currentUser && currentUser.uid === uid) {
+            return this.syncPublicLeaderboard(currentUser);
+          }
+        });
+        return true;
+      } catch (err) {
+        console.warn("Cloud incrementUserXp fallback:", err);
+        return this.syncUser(currentUser);
+      } finally {
+        cloudRealtimeState.cloudWriteInFlight = Math.max(0, cloudRealtimeState.cloudWriteInFlight - 1);
+      }
+    },
+
+    subscribeCurrentUser(uid, onUpdate) {
+      this.unsubscribeKey("currentUser");
+      if (!uid || !this.isCloudActive()) return;
+      cloudRealtimeState.unsub.currentUser = this._db.collection("users").doc(uid).onSnapshot((doc) => {
+        if (!doc.exists) return;
+        // Guard against overwriting local state with stale snapshots during pending local flushes or local write echoes
+        if (doc.metadata && doc.metadata.hasPendingWrites) return;
+        if (cloudRealtimeState.pendingSaveTimer !== null || cloudRealtimeState.cloudWriteInFlight > 0) return;
+        const fresh = normalizeUserRecord({ uid: doc.id, ...doc.data(), isLoggedIn: true });
+        if (typeof onUpdate === 'function') onUpdate(fresh);
+      }, (err) => {
+        console.warn("subscribeCurrentUser snapshot error:", err);
+      });
+    },
+
+    subscribeTopLeaderboard() {
+      this.unsubscribeKey("leaderboard");
+      if (!this.isCloudActive()) return;
+
+      const handleSnap = (snap) => {
+        const list = [];
+        snap.forEach(doc => {
+          const rec = normalizeUserRecord({ uid: doc.id, ...doc.data() });
+          if (rec && rec.role !== 'teacher') {
+            list.push(rec);
+          }
+        });
+        cloudRealtimeState.topLeaderboard = list
+          .sort((a, b) => (b.xp || 0) - (a.xp || 0))
+          .slice(0, 5);
+        if (typeof renderTop5Leaderboard === 'function') renderTop5Leaderboard();
+      };
+
+      const startFallbackQuery = () => {
+        this.unsubscribeKey("leaderboard");
+        cloudRealtimeState.unsub.leaderboard = this._db.collection("leaderboard_public")
+          .orderBy("xp", "desc")
+          .limit(15)
+          .onSnapshot(handleSnap, (err) => {
+            console.warn("Leaderboard fallback query error:", err);
+          });
+      };
+
+      try {
+        cloudRealtimeState.unsub.leaderboard = this._db.collection("leaderboard_public")
+          .where("role", "==", "student")
+          .orderBy("xp", "desc")
+          .limit(5)
+          .onSnapshot(handleSnap, (err) => {
+            if (err && (err.code === 'failed-precondition' || String(err.message || '').includes('index'))) {
+              startFallbackQuery();
+            } else {
+              console.warn("Leaderboard query error:", err);
+            }
+          });
+      } catch (e) {
+        startFallbackQuery();
+      }
+    },
+
+    subscribeAllStudents() {
+      this.unsubscribeKey("allUsers");
+      if (!this.isCloudActive()) return;
+      cloudRealtimeState.unsub.allUsers = this._db.collection("users")
+        .where("role", "==", "student")
+        .onSnapshot((snap) => {
+          const nextMap = {};
+          snap.forEach(doc => {
+            const rec = normalizeUserRecord({ uid: doc.id, ...doc.data() });
+            nextMap[doc.id] = rec;
+          });
+          cloudRealtimeState.usersMap = nextMap;
+          if (typeof renderTeacherReportTable === 'function') renderTeacherReportTable();
+          if (typeof updateTeacherKpisAndBadges === 'function') updateTeacherKpisAndBadges();
+        }, (err) => {
+          console.warn("subscribeAllStudents snapshot error:", err);
+        });
     },
 
     async fetchAllUsersToLocalCache() {
-      if (this.getBackendMode() !== 'firebase' || !this._db) return null;
+      if (!this.isCloudActive()) return null;
       try {
-        const snap = await this._db.collection("users").get();
-        const cloudDb = {};
+        const snap = await this._db.collection("users").where("role", "==", "student").get();
+        const nextMap = {};
         snap.forEach(doc => {
-          const data = doc.data();
-          if (data && data.email) cloudDb[data.email.toLowerCase()] = normalizeUserRecord(data);
+          nextMap[doc.id] = normalizeUserRecord({ uid: doc.id, ...doc.data() });
         });
-        if (Object.keys(cloudDb).length > 0) {
-          DataService.Users.saveAll(cloudDb, true);
-        }
-        return cloudDb;
+        cloudRealtimeState.usersMap = nextMap;
+        return nextMap;
       } catch (err) {
-        console.warn("Cloud fetchAllUsers fallback to local:", err);
+        console.warn("Cloud fetchAllUsers error:", err);
         return null;
       }
+    },
+
+    async fetchShareDirectory() {
+      if (!this.isCloudActive()) return [];
+      try {
+        const snap = await this._db.collection("leaderboard_public").limit(150).get();
+        const list = [];
+        snap.forEach(doc => {
+          const d = doc.data() || {};
+          list.push({
+            uid: doc.id,
+            key: doc.id,
+            email: "",
+            name: d.name || "ผู้ใช้งาน",
+            role: d.role === 'teacher' ? 'teacher' : 'student',
+            year: d.year || "",
+            avatarUrl: isSafeAvatarUrl(d.avatarUrl) ? d.avatarUrl : "",
+            avatarDataUrl: isSafeAvatarUrl(d.avatarUrl) ? d.avatarUrl : ""
+          });
+        });
+        cloudRealtimeState.shareDirectory = list;
+        return list;
+      } catch (err) {
+        console.warn("fetchShareDirectory error:", err);
+        return cloudRealtimeState.shareDirectory || [];
+      }
+    },
+
+    async resetStudentInCloud(targetUid) {
+      if (!targetUid || !this.isCloudActive()) return false;
+      try {
+        const resetUnits = createEmptyUnitsMap();
+        const unitsPlain = {};
+        for (let i = 1; i <= 5; i++) unitsPlain[String(i)] = { ...resetUnits[i] };
+        const userRef = this._db.collection("users").doc(targetUid);
+        await userRef.update({
+          units: unitsPlain,
+          xp: 0,
+          currentUnit: 1,
+          currentTopicIdx: 0,
+          currentTopic: "1.1 ยุคและระดับของภาษาคอมพิวเตอร์",
+          activityHistory: [],
+          badges: ["first_step"],
+          claimedLabXp: [],
+          completedTeacherQuests: [],
+          customRewards: [],
+          kahootGamesPlayed: 0,
+          watchedShortsAllTime: [],
+          commentedShortsCount: 0,
+          sharedShortsCount: 0,
+          watchedShortsToday: [],
+          updatedAt: window.HelloCodeFirebase.serverTimestamp()
+        });
+        const cachedRec = (cloudRealtimeState.usersMap && cloudRealtimeState.usersMap[targetUid]) || null;
+        const pubData = cachedRec
+          ? buildPublicLeaderboardPayload({ ...cachedRec, uid: targetUid, role: "student", xp: 0 })
+          : buildPublicLeaderboardPayload({ uid: targetUid, name: "ผู้ใช้งาน", year: "ปวช.1", role: "student", xp: 0, avatarUrl: "" });
+        await this._db.collection("leaderboard_public").doc(targetUid).set(pubData, { merge: true }).catch((e) => {
+          console.warn("resetStudentInCloud leaderboard_public sync warning:", e);
+        });
+        return true;
+      } catch (err) {
+        console.error("resetStudentInCloud error:", err);
+        throw err;
+      }
+    },
+
+    async clearAllStudentsInCloud() {
+      if (!this.isCloudActive()) return false;
+      const snap = await this._db.collection("users").where("role", "==", "student").get();
+      if (snap.empty) return true;
+      const docs = snap.docs;
+      const chunkSize = 200; // 2 writes per student (users + leaderboard_public) <= 400 ops/batch
+      for (let i = 0; i < docs.length; i += chunkSize) {
+        const batch = this._db.batch();
+        const slice = docs.slice(i, i + chunkSize);
+        slice.forEach(doc => {
+          const resetUnits = createEmptyUnitsMap();
+          const unitsPlain = {};
+          for (let u = 1; u <= 5; u++) unitsPlain[String(u)] = { ...resetUnits[u] };
+          batch.update(doc.ref, {
+            units: unitsPlain,
+            xp: 0,
+            currentUnit: 1,
+            currentTopicIdx: 0,
+            currentTopic: "1.1 ยุคและระดับของภาษาคอมพิวเตอร์",
+            activityHistory: [],
+            badges: ["first_step"],
+            claimedLabXp: [],
+            completedTeacherQuests: [],
+            customRewards: [],
+            kahootGamesPlayed: 0,
+            watchedShortsAllTime: [],
+            commentedShortsCount: 0,
+            sharedShortsCount: 0,
+            watchedShortsToday: [],
+            updatedAt: window.HelloCodeFirebase.serverTimestamp()
+          });
+          const d = doc.data() || {};
+          const pubRef = this._db.collection("leaderboard_public").doc(doc.id);
+          batch.set(pubRef, buildPublicLeaderboardPayload({
+            uid: doc.id,
+            name: d.name || "ผู้ใช้งาน",
+            year: d.year || "ปวช.1",
+            role: "student",
+            xp: 0,
+            avatarUrl: d.avatarUrl || ""
+          }), { merge: true });
+        });
+        await batch.commit();
+      }
+      return true;
+    },
+
+    async deleteStudentInCloud(targetUid) {
+      if (!targetUid || !this.isCloudActive()) {
+        throw new Error("ไม่พบรหัสผู้เรียนหรือไม่ได้เชื่อมต่อระบบ Cloud");
+      }
+      const userRef = this._db.collection("users").doc(targetUid);
+      const userSnap = await userRef.get();
+      if (userSnap.exists) {
+        const userData = userSnap.data() || {};
+        if (userData.role === 'teacher') {
+          throw new Error("ไม่อนุญาตให้ลบบัญชีครูผู้สอน");
+        }
+        await userRef.delete();
+      }
+      await this._db.collection("leaderboard_public").doc(targetUid).delete().catch(() => {});
+
+      // Batch-delete related shared_inbox documents (toUid == targetUid or fromUid == targetUid)
+      const [toSnap, fromSnap] = await Promise.all([
+        this._db.collection("shared_inbox").where("toUid", "==", targetUid).get(),
+        this._db.collection("shared_inbox").where("fromUid", "==", targetUid).get()
+      ]);
+      const inboxRefsMap = new Map();
+      toSnap.forEach(doc => inboxRefsMap.set(doc.id, doc.ref));
+      fromSnap.forEach(doc => inboxRefsMap.set(doc.id, doc.ref));
+      const inboxRefs = Array.from(inboxRefsMap.values());
+      const chunkSize = 400;
+      for (let i = 0; i < inboxRefs.length; i += chunkSize) {
+        const batch = this._db.batch();
+        inboxRefs.slice(i, i + chunkSize).forEach(ref => batch.delete(ref));
+        await batch.commit();
+      }
+
+      // Immediately reflect deletion in local cloud caches
+      if (cloudRealtimeState.usersMap && Object.prototype.hasOwnProperty.call(cloudRealtimeState.usersMap, targetUid)) {
+        delete cloudRealtimeState.usersMap[targetUid];
+      }
+      if (Array.isArray(cloudRealtimeState.topLeaderboard)) {
+        cloudRealtimeState.topLeaderboard = cloudRealtimeState.topLeaderboard.filter(u => u && u.uid !== targetUid);
+      }
+      return true;
+    },
+
+    async uploadAvatarBlob(uid, blob) {
+      if (!uid || !blob || !this.isCloudActive()) return null;
+      const uploadRes = await this._uploadToCloudinary(blob, "image", null, "hellocode/avatars", `${uid}.jpg`);
+      const downloadUrl = uploadRes.url;
+      const avatarPublicId = uploadRes.publicId || "";
+      await this.updateUserFields(uid, { avatarUrl: downloadUrl, avatarPublicId });
+      return downloadUrl;
+    },
+
+    async deleteAvatarFromStorage(uid) {
+      if (!uid || !this.isCloudActive()) return false;
+      await this.updateUserFields(uid, { avatarUrl: "", avatarPublicId: "" });
+      return true;
+    },
+
+    // --- Real-Time Teacher Quests (quests/{questId}) ---
+    subscribeQuests() {
+      this.unsubscribeKey("quests");
+      if (!this.isCloudActive()) return;
+      cloudRealtimeState.unsub.quests = this._db.collection("quests")
+        .orderBy("createdAt", "desc")
+        .onSnapshot((snap) => {
+          const list = [];
+          snap.forEach(doc => {
+            const d = doc.data() || {};
+            list.push({
+              ...d,
+              id: doc.id,
+              createdAt: toTimestampMs(d.createdAt) || Date.now()
+            });
+          });
+          cloudRealtimeState.quests = list;
+          if (typeof renderTeacherQuestsManageList === 'function') renderTeacherQuestsManageList();
+          if (typeof renderHomeDashboard === 'function') renderHomeDashboard();
+          if (typeof updateTeacherKpisAndBadges === 'function') updateTeacherKpisAndBadges();
+        }, (err) => {
+          console.warn("subscribeQuests snapshot error:", err);
+        });
     },
 
     async fetchQuestsFromCloud() {
-      if (this.getBackendMode() !== 'firebase' || !this._db) return null;
+      if (!this.isCloudActive()) return null;
       try {
-        const doc = await this._db.collection("platform_config").doc("teacher_quests").get();
-        if (!doc.exists) return null;
-        const data = doc.data();
-        const items = Array.isArray(data?.items) ? data.items : [];
-        safeStorage.setItem(DataService.Quests.STORAGE_KEY, JSON.stringify(items));
+        const snap = await this._db.collection("quests").orderBy("createdAt", "desc").get();
+        const items = [];
+        snap.forEach(doc => {
+          const d = doc.data() || {};
+          items.push({ ...d, id: doc.id, createdAt: toTimestampMs(d.createdAt) || Date.now() });
+        });
+        cloudRealtimeState.quests = items;
         return items;
       } catch (err) {
-        console.warn("Cloud fetchQuestsFromCloud fallback:", err);
+        console.warn("fetchQuestsFromCloud error:", err);
         return null;
       }
     },
 
-    async syncQuests(list) {
-      if (this.getBackendMode() !== 'firebase' || !this._db) return false;
+    async upsertQuestDoc(quest) {
+      if (!quest || !quest.id || !this.isCloudActive()) return false;
+      await this._db.collection("quests").doc(quest.id).set({
+        ...quest,
+        updatedAt: window.HelloCodeFirebase.serverTimestamp()
+      }, { merge: true });
+      return true;
+    },
+
+    async deleteQuestDoc(id) {
+      if (!id || !this.isCloudActive()) return false;
+      await this._db.collection("quests").doc(id).delete();
+      return true;
+    },
+
+    // --- Real-Time Cloud Shorts (shorts/{shortId} + comments subcollection + Storage) ---
+    normalizeShortDoc(docId, d) {
+      const data = d || {};
+      const videoUrl = isSafeCloudVideoUrl(data.videoUrl) ? data.videoUrl : (isSafeCloudVideoUrl(data.cloudUrl) ? data.cloudUrl : "");
+      const thumbUrl = isSafeAvatarUrl(data.thumbUrl) ? data.thumbUrl : (data.thumbDataUrl || "");
+      return {
+        ...data,
+        id: data.id || docId,
+        title: data.title || "คลิปความรู้ภาษา C",
+        unitId: data.unitId || "all",
+        durationSec: Number(data.durationSec || 0),
+        width: Number(data.width || 480),
+        height: Number(data.height || 854),
+        qualityLabel: data.qualityLabel || "480p",
+        fileSizeBytes: Number(data.fileSizeBytes || 0),
+        mimeType: data.mimeType || "video/mp4",
+        videoUrl,
+        cloudUrl: videoUrl,
+        thumbUrl,
+        thumbDataUrl: thumbUrl,
+        storagePath: data.storagePath || "",
+        thumbStoragePath: data.thumbStoragePath || "",
+        views: Number(data.views || 0),
+        likes: Number(data.likes || 0),
+        likedBy: Array.isArray(data.likedBy) ? data.likedBy : [],
+        shares: Number(data.shares || 0),
+        commentCount: Number(data.commentCount !== undefined ? data.commentCount : (Array.isArray(data.comments) ? data.comments.length : 0)),
+        comments: Array.isArray(data.comments) ? data.comments : [],
+        createdAt: toTimestampMs(data.createdAt) || Date.now(),
+        uploaderUid: data.uploaderUid || "",
+        uploaderName: data.uploaderName || "ครูผู้สอน"
+      };
+    },
+
+    subscribeShorts() {
+      this.unsubscribeKey("shorts");
+      if (this._shortsRenderTimer) {
+        clearTimeout(this._shortsRenderTimer);
+        this._shortsRenderTimer = null;
+      }
+      if (!this.isCloudActive()) return;
+      cloudRealtimeState.unsub.shorts = this._db.collection("shorts")
+        .orderBy("createdAt", "desc")
+        .onSnapshot((snap) => {
+          const list = [];
+          snap.forEach(doc => {
+            list.push(this.normalizeShortDoc(doc.id, doc.data()));
+          });
+          cloudRealtimeState.shorts = list;
+          cachedShortsMeta = list;
+          if (typeof syncOpenShortPlayerLiveCounters === 'function') {
+            syncOpenShortPlayerLiveCounters();
+          }
+          if (this._shortsRenderTimer) clearTimeout(this._shortsRenderTimer);
+          this._shortsRenderTimer = setTimeout(() => {
+            this._shortsRenderTimer = null;
+            if (typeof renderMainShortsShelf === 'function') renderMainShortsShelf();
+            if (typeof renderTeacherShortsManager === 'function') renderTeacherShortsManager();
+            if (!document.getElementById("shortAllModal")?.classList.contains("hidden") && typeof renderAllShortsGrid === 'function') {
+              renderAllShortsGrid();
+            }
+            if (!document.getElementById("accountSection")?.classList.contains("hidden") && typeof renderAccountLikedShorts === 'function') {
+              renderAccountLikedShorts();
+            }
+            if (typeof updateTeacherKpisAndBadges === 'function') updateTeacherKpisAndBadges();
+          }, 300);
+        }, (err) => {
+          console.warn("subscribeShorts snapshot error:", err);
+        });
+    },
+
+    async fetchShortById(shortId) {
+      if (!shortId || !this.isCloudActive()) return null;
       try {
-        await this._db.collection("platform_config").doc("teacher_quests").set({ items: Array.isArray(list) ? list : [], updatedAt: Date.now() });
-        return true;
+        const doc = await this._db.collection("shorts").doc(shortId).get();
+        if (!doc.exists) return null;
+        return this.normalizeShortDoc(doc.id, doc.data());
       } catch (err) {
-        console.warn("Cloud syncQuests fallback:", err);
-        return false;
+        return null;
       }
     },
 
     async fetchShortsMetaFromCloud() {
-      if (this.getBackendMode() !== 'firebase' || !this._db) return null;
+      if (!this.isCloudActive()) return null;
       try {
-        const snap = await this._db.collection("shorts_meta").get();
+        const snap = await this._db.collection("shorts").orderBy("createdAt", "desc").get();
         const list = [];
-        snap.forEach(doc => {
-          const d = doc.data();
-          if (d && d.id) {
-            list.push({
-              ...d,
-              comments: Array.isArray(d.comments) ? d.comments : [],
-              likedBy: Array.isArray(d.likedBy) ? d.likedBy : [],
-              shares: Number(d.shares || 0),
-              views: Number(d.views || 0),
-              likes: Number(d.likes || 0)
-            });
-          }
+        snap.forEach(doc => list.push(this.normalizeShortDoc(doc.id, doc.data())));
+        cloudRealtimeState.shorts = list;
+        return list;
+      } catch (err) {
+        console.warn("fetchShortsMetaFromCloud error:", err);
+        return null;
+      }
+    },
+
+    async uploadShortAssetsToCloud(meta, videoBlob, thumbBlob, onProgress) {
+      if (!this.isCloudActive()) {
+        throw new Error("ยังไม่ได้เชื่อมต่อระบบ Cloud (Firebase Firestore)");
+      }
+      const mime = String((videoBlob && videoBlob.type) || meta.mimeType || "video/mp4").toLowerCase();
+      const ext = mime.includes("webm") ? "webm" : "mp4";
+
+      let thumbUrl = "";
+      let thumbPublicId = "";
+      if (thumbBlob) {
+        const thumbRes = await this._uploadToCloudinary(thumbBlob, "image", null, "hellocode/shorts_thumbs", `${meta.id}.jpg`);
+        thumbUrl = thumbRes.url;
+        thumbPublicId = thumbRes.publicId || "";
+      }
+
+      const videoRes = await this._uploadToCloudinary(videoBlob, "video", onProgress, "hellocode/shorts", `${meta.id}.${ext}`);
+      const videoUrl = videoRes.url;
+      const publicId = videoRes.publicId || "";
+
+      const docPayload = {
+        id: meta.id,
+        title: meta.title,
+        unitId: meta.unitId || "all",
+        durationSec: Number(meta.durationSec || 0),
+        width: Number(meta.width || 480),
+        height: Number(meta.height || 854),
+        qualityLabel: meta.qualityLabel || "480p",
+        fileSizeBytes: Number(videoBlob.size || 0),
+        mimeType: mime || (ext === "mp4" ? "video/mp4" : "video/webm"),
+        videoUrl,
+        thumbUrl,
+        publicId,
+        thumbPublicId,
+        views: 0,
+        likes: 0,
+        likedBy: [],
+        shares: 0,
+        commentCount: 0,
+        createdAt: Date.now(),
+        uploaderUid: currentUser.uid || "",
+        uploaderName: currentUser.name || "ครูผู้สอน",
+        updatedAt: window.HelloCodeFirebase.serverTimestamp()
+      };
+
+      await this._db.collection("shorts").doc(meta.id).set(docPayload);
+      return docPayload;
+    },
+
+    async updateShortMetaFields(shortId, fields) {
+      if (!shortId || !fields || !this.isCloudActive()) return false;
+      await this._db.collection("shorts").doc(shortId).update({
+        ...fields,
+        updatedAt: window.HelloCodeFirebase.serverTimestamp()
+      });
+      return true;
+    },
+
+    async incrementShortCounter(shortId, fieldName) {
+      if (!shortId || !fieldName || !this.isCloudActive()) return false;
+      try {
+        await this._db.collection("shorts").doc(shortId).update({
+          [fieldName]: window.HelloCodeFirebase.increment(1)
         });
-        return list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-      } catch (err) {
-        console.warn("Cloud fetchShortsMetaFromCloud fallback:", err);
-        return null;
-      }
-    },
-
-    async syncShortMeta(meta) {
-      if (!meta || !meta.id) return false;
-      if (this.getBackendMode() !== 'firebase' || !this._db) return false;
-      try {
-        await this._db.collection("shorts_meta").doc(meta.id).set(meta, { merge: true });
         return true;
       } catch (err) {
-        console.warn("Cloud syncShortMeta fallback:", err);
         return false;
       }
     },
 
-    async uploadShortToCloud(meta, blob) {
-      if (this.getBackendMode() !== 'firebase' || !this._db || !this._storage) return null;
-      try {
-        const ext = (blob && blob.type && blob.type.includes('mp4')) ? 'mp4' : 'webm';
-        const ref = this._storage.ref().child(`shorts/${meta.id}.${ext}`);
-        await ref.put(blob);
-        const downloadUrl = await ref.getDownloadURL();
-        await this._db.collection("shorts_meta").doc(meta.id).set({ ...meta, cloudUrl: downloadUrl });
-        return downloadUrl;
-      } catch (err) {
-        console.warn("Cloud uploadShort fallback to IndexedDB:", err);
-        return null;
+    async toggleShortLikeTransaction(shortId, userUid) {
+      if (!shortId || !userUid || !this.isCloudActive()) return null;
+      const shortRef = this._db.collection("shorts").doc(shortId);
+      const res = await this._db.runTransaction(async (tx) => {
+        const doc = await tx.get(shortRef);
+        if (!doc.exists) return null;
+        const d = doc.data() || {};
+        const likedBy = Array.isArray(d.likedBy) ? [...d.likedBy] : [];
+        const exists = likedBy.includes(userUid);
+        const nextLiked = !exists;
+        const baseLikes = (typeof d.likes === 'number' && Number.isFinite(d.likes)) ? Math.round(d.likes) : likedBy.length;
+        const nextCount = Math.max(0, baseLikes + (nextLiked ? 1 : -1));
+        tx.update(shortRef, {
+          likedBy: nextLiked
+            ? window.HelloCodeFirebase.arrayUnion(userUid)
+            : window.HelloCodeFirebase.arrayRemove(userUid),
+          likes: nextCount
+        });
+        return { isLiked: nextLiked, likes: nextCount, title: d.title || "คลิปสั้น" };
+      });
+      if (res && currentUser && currentUser.uid === userUid) {
+        await this._db.collection("users").doc(userUid).update({
+          likedShorts: res.isLiked
+            ? window.HelloCodeFirebase.arrayUnion(shortId)
+            : window.HelloCodeFirebase.arrayRemove(shortId),
+          updatedAt: window.HelloCodeFirebase.serverTimestamp()
+        }).catch(() => {});
       }
+      return res;
     },
 
-    async deleteShortFromCloud(id) {
-      if (this.getBackendMode() !== 'firebase' || !this._db) return false;
+    subscribeShortComments(shortId, onUpdate) {
+      this.unsubscribeKey("comments");
+      cloudRealtimeState.activeCommentsShortId = shortId || null;
+      cloudRealtimeState.activeShortComments = [];
+      if (!shortId || !this.isCloudActive()) return;
+      cloudRealtimeState.unsub.comments = this._db.collection("shorts")
+        .doc(shortId)
+        .collection("comments")
+        .orderBy("createdAt", "asc")
+        .onSnapshot((snap) => {
+          const list = [];
+          snap.forEach(doc => {
+            const d = doc.data() || {};
+            list.push({
+              id: doc.id,
+              authorUid: d.authorUid || "",
+              authorName: d.authorName || "ผู้เรียน",
+              authorRole: d.authorRole || "student",
+              text: d.text || "",
+              createdAt: toTimestampMs(d.createdAt) || Date.now()
+            });
+          });
+          cloudRealtimeState.activeShortComments = list;
+          if (typeof onUpdate === 'function') onUpdate(list);
+        }, (err) => {
+          console.warn("subscribeShortComments error:", err);
+        });
+    },
+
+    unsubscribeShortComments() {
+      this.unsubscribeKey("comments");
+      cloudRealtimeState.activeCommentsShortId = null;
+      cloudRealtimeState.activeShortComments = [];
+    },
+
+    async addShortCommentToCloud(shortId, commentPayload) {
+      if (!shortId || !this.isCloudActive()) return null;
+      const shortRef = this._db.collection("shorts").doc(shortId);
+      const commentRef = shortRef.collection("comments").doc();
+      const batch = this._db.batch();
+      batch.set(commentRef, {
+        authorUid: commentPayload.authorUid,
+        authorName: commentPayload.authorName,
+        authorRole: commentPayload.authorRole,
+        text: commentPayload.text,
+        createdAt: window.HelloCodeFirebase.serverTimestamp()
+      });
+      batch.update(shortRef, {
+        commentCount: window.HelloCodeFirebase.increment(1)
+      });
+      await batch.commit();
+      return commentRef.id;
+    },
+
+    async deleteShortCommentFromCloud(shortId, commentId) {
+      if (!shortId || !commentId || !this.isCloudActive()) return false;
+      const shortRef = this._db.collection("shorts").doc(shortId);
+      const commentRef = shortRef.collection("comments").doc(commentId);
+      const batch = this._db.batch();
+      batch.delete(commentRef);
+      batch.update(shortRef, {
+        commentCount: window.HelloCodeFirebase.increment(-1)
+      });
+      await batch.commit();
+      return true;
+    },
+
+    async deleteShortFromCloud(shortId, knownItem = null) {
+      if (!shortId || !this.isCloudActive()) return false;
+      const item = knownItem || cloudRealtimeState.shorts.find(s => s.id === shortId) || {};
+      const shortRef = this._db.collection("shorts").doc(shortId);
+
+      // Delete comments subcollection in batches
       try {
-        await this._db.collection("shorts_meta").doc(id).delete();
-        if (this._storage) {
-          await this._storage.ref().child(`shorts/${id}.webm`).delete().catch(() => {});
-          await this._storage.ref().child(`shorts/${id}.mp4`).delete().catch(() => {});
+        const cmts = await shortRef.collection("comments").get();
+        if (!cmts.empty) {
+          const docs = cmts.docs;
+          for (let i = 0; i < docs.length; i += 400) {
+            const batch = this._db.batch();
+            docs.slice(i, i + 400).forEach(d => batch.delete(d.ref));
+            await batch.commit();
+          }
         }
-        return true;
-      } catch (err) {
-        return false;
-      }
+      } catch (e) {}
+
+      await shortRef.delete();
+      return true;
+    },
+
+    // --- Real-Time Shared Inbox (shared_inbox/{msgId}) ---
+    subscribeSharedInbox(uid) {
+      this.unsubscribeKey("inbox");
+      cloudRealtimeState.sharedInbox = [];
+      if (!uid || !this.isCloudActive()) return;
+      cloudRealtimeState.unsub.inbox = this._db.collection("shared_inbox")
+        .where("toUid", "==", uid)
+        .onSnapshot((snap) => {
+          const list = [];
+          snap.forEach(doc => {
+            const d = doc.data() || {};
+            list.push({
+              id: doc.id,
+              shortId: d.shortId || "",
+              title: d.title || "คลิปสั้น",
+              unitId: d.unitId || "all",
+              thumbUrl: d.thumbUrl || "",
+              thumbDataUrl: d.thumbUrl || "",
+              durationSec: Number(d.durationSec || 0),
+              fromUid: d.fromUid || "",
+              fromName: d.fromName || "เพื่อนร่วมเรียน",
+              toUid: d.toUid || "",
+              toRole: d.toRole || "student",
+              note: d.note || "",
+              sentAt: toTimestampMs(d.sentAt) || Date.now()
+            });
+          });
+          cloudRealtimeState.sharedInbox = list.sort((a, b) => (b.sentAt || 0) - (a.sentAt || 0));
+          if (!document.getElementById("accountSection")?.classList.contains("hidden") && typeof renderAccountLikedShorts === 'function') {
+            renderAccountLikedShorts();
+          }
+        }, (err) => {
+          console.warn("subscribeSharedInbox error:", err);
+        });
+    },
+
+    async sendSharedInboxBatch(recipients, payload) {
+      if (!this.isCloudActive() || !Array.isArray(recipients) || recipients.length === 0) return 0;
+      const batch = this._db.batch();
+      recipients.forEach(r => {
+        const ref = this._db.collection("shared_inbox").doc();
+        batch.set(ref, {
+          shortId: payload.shortId,
+          title: payload.title,
+          unitId: payload.unitId || "all",
+          thumbUrl: payload.thumbUrl || "",
+          durationSec: Number(payload.durationSec || 0),
+          fromUid: payload.fromUid,
+          fromName: payload.fromName,
+          toUid: r.uid,
+          toRole: r.role || "student",
+          note: payload.note || "",
+          sentAt: window.HelloCodeFirebase.serverTimestamp()
+        });
+      });
+      await batch.commit();
+      return recipients.length;
     },
 
     async signOut() {
+      this.unsubscribeUserScopedListeners();
       if (this._auth && typeof this._auth.signOut === 'function') {
         try { await this._auth.signOut(); } catch (e) {}
       }
@@ -1005,40 +2128,81 @@ const DataService = {
       return record;
     },
 
-    async authenticate({ email, name, password, adminCode = "" }) {
+    async authenticate({ email, name, password, adminCode = "", mode = "signin" }) {
       const cleanEmail = String(email || "").trim().toLowerCase();
       const cleanName = String(name || "").trim();
       if (!cleanEmail || !password || password.length < 6) {
         return { ok: false, error: "กรุณากรอกอีเมลและรหัสผ่านอย่างน้อย 6 ตัวอักษร" };
       }
 
-      // Firebase Auth Adapter path when Firebase Config is provided
-      if (DataService.Cloud.getBackendMode() === 'firebase' && DataService.Cloud._auth) {
+      // Firebase Auth Unified Flow (Cloud Single Source of Truth)
+      if (DataService.Cloud.isCloudActive()) {
+        const auth = DataService.Cloud._auth;
+        const db = DataService.Cloud._db;
         try {
-          const cred = await DataService.Cloud._auth.signInWithEmailAndPassword(cleanEmail, password);
-          let roleVerified = false;
-          if (DataService.Cloud._db && cred.user) {
-            const teacherDoc = await DataService.Cloud._db.collection("teachers").doc(cred.user.uid).get();
-            roleVerified = teacherDoc.exists && teacherDoc.data()?.role === 'teacher';
+          if (mode === "register") {
+            return {
+              ok: false,
+              error: "โหมด Firebase Cloud ปิดการสร้างสิทธิ์ครูจากฝั่งเบราว์เซอร์เพื่อความปลอดภัย — กรุณาสร้างบัญชีใน Firebase Console (Authentication) แล้วกำหนด role: \"teacher\" ใน Firestore คอลเลกชัน users/{uid} (หรือ Custom Claims) จากนั้นกลับมาเข้าสู่ระบบในแท็บ 'เข้าสู่ระบบครู'"
+            };
           }
-          if (!roleVerified) {
+
+          // Teacher Sign-In (verifies Custom Claims role=='teacher' OR admin-provisioned users/{uid}.role=='teacher')
+          const cred = await auth.signInWithEmailAndPassword(cleanEmail, password);
+          const uid = cred.user.uid;
+          let hasTeacherClaim = false;
+          try {
+            if (cred.user && typeof cred.user.getIdTokenResult === 'function') {
+              const tokenRes = await cred.user.getIdTokenResult(true);
+              hasTeacherClaim = Boolean(tokenRes && tokenRes.claims && tokenRes.claims.role === 'teacher');
+            }
+          } catch (e) {}
+
+          const userDoc = await db.collection("users").doc(uid).get().catch(() => null);
+          let profileData = (userDoc && userDoc.exists) ? userDoc.data() : null;
+          const hasTeacherDocRole = Boolean(profileData && profileData.role === 'teacher');
+
+          if (!hasTeacherClaim && !hasTeacherDocRole) {
             await DataService.Cloud.signOut();
-            return { ok: false, error: "บัญชีนี้ไม่มีสิทธิ์ระดับครูผู้สอนในฐานข้อมูล Firebase" };
+            return {
+              ok: false,
+              error: "บัญชีนี้ยังไม่มีสิทธิ์ครูผู้สอนบนระบบ Cloud — กรุณาให้ผู้ดูแลระบบเปิด Firebase Console > Firestore Database > คอลเลกชัน users > เอกสาร UID ของคุณ แล้วตั้งค่าฟิลด์ role เป็น \"teacher\" (หรือกำหนด Custom Claims role: \"teacher\")"
+            };
           }
+
+          if (!profileData) {
+            profileData = {
+              uid,
+              email: cleanEmail,
+              name: cleanName || cred.user.displayName || "ครูผู้สอน",
+              year: "ครูผู้สอน",
+              role: "teacher",
+              avatarUrl: "",
+              xp: 999,
+              badges: BADGE_CATALOG.map(b => b.id)
+            };
+          } else if (hasTeacherClaim && profileData.role !== 'teacher') {
+            profileData = { ...profileData, role: "teacher" };
+          }
+
+          const teacherProfile = normalizeUserRecord({ uid, ...profileData, role: "teacher", isLoggedIn: true });
+          DataService.Cloud.syncPublicLeaderboard(teacherProfile).catch(() => {});
           return {
             ok: true,
             mode: 'firebase',
+            uid,
             email: cleanEmail,
-            name: cleanName || cred.user.displayName || "ครูผู้สอน"
+            name: teacherProfile.name || cred.user.displayName || "ครูผู้สอน",
+            profile: teacherProfile
           };
         } catch (err) {
-          return { ok: false, error: `เข้าสู่ระบบ Firebase ไม่สำเร็จ: ${err.message}` };
+          return { ok: false, error: mapFirebaseAuthErrorThai(err) };
         }
       }
 
-      // Secure Local Fallback Adapter (Salted SHA-256 Digest + Admin Setup Code hash check)
+      // Offline Local Demo Fallback (Salted SHA-256 Digest + Admin Setup Code hash check)
       const stored = this.getLocalCredential();
-      if (!stored) {
+      if (!stored || mode === "register") {
         const isValidAdmin = await verifyAdminSetupCode(adminCode);
         if (!isValidAdmin) {
           return {
@@ -1074,6 +2238,9 @@ const DataService = {
 
   Users: {
     getAll() {
+      if (DataService.Cloud.isCloudActive()) {
+        return cloudRealtimeState.usersMap || {};
+      }
       try {
         const db = safeStorage.getItem("c_edu_db_users_v4");
         const parsed = db ? JSON.parse(db) : {};
@@ -1081,37 +2248,53 @@ const DataService = {
       } catch (e) { return {}; }
     },
     saveAll(db, skipCloud = false) {
-      const ok = safeStorage.setItem("c_edu_db_users_v4", JSON.stringify(db || {}));
-      if (!skipCloud && DataService.Cloud.getBackendMode() === 'firebase') {
-        Object.values(db || {}).forEach(u => { DataService.Cloud.syncUser(u); });
+      if (DataService.Cloud.isCloudActive()) {
+        return true;
       }
-      return ok;
+      return safeStorage.setItem("c_edu_db_users_v4", JSON.stringify(db || {}));
     },
     getByEmail(email) {
       if (!email) return null;
+      const lower = email.toLowerCase();
+      if (DataService.Cloud.isCloudActive()) {
+        const found = Object.values(cloudRealtimeState.usersMap || {}).find(u => u && u.email && u.email.toLowerCase() === lower);
+        return found ? normalizeUserRecord({ ...found }) : null;
+      }
       const db = this.getAll();
-      const rec = db[email.toLowerCase()];
+      const rec = db[lower];
       return rec ? normalizeUserRecord({ ...rec }) : null;
     },
-    saveUser(user) {
-      if (!user || !user.email || user.email === "guest@example.com" || user.role === 'teacher') return true;
+    saveUser(user, patchFields = null) {
+      if (!user || !user.email || user.email === "guest@example.com") return true;
+      if (DataService.Cloud.isCloudActive()) {
+        if (!user.uid) return false;
+        if (patchFields && typeof patchFields === 'object') {
+          DataService.Cloud.updateUserFields(user.uid, patchFields);
+        } else {
+          DataService.Cloud.syncUser(user);
+        }
+        return true;
+      }
+      if (user.role === 'teacher') return true;
       const db = this.getAll();
       const cleanUser = normalizeUserRecord(user);
       db[user.email.toLowerCase()] = cleanUser;
-      const ok = safeStorage.setItem("c_edu_db_users_v4", JSON.stringify(db));
-      DataService.Cloud.syncUser(cleanUser);
-      return ok;
+      return safeStorage.setItem("c_edu_db_users_v4", JSON.stringify(db));
     },
     getTeacherAvatar() {
+      if (DataService.Cloud.isCloudActive() && currentUser && currentUser.role === 'teacher') {
+        return isSafeAvatarUrl(currentUser.avatarUrl) ? currentUser.avatarUrl : "";
+      }
       const raw = safeStorage.getItem("c_edu_teacher_avatar_v4");
-      return isSafeAvatarDataUrl(raw) ? raw : "";
+      return isSafeAvatarUrl(raw) ? raw : "";
     },
     setTeacherAvatar(dataUrl) {
+      if (DataService.Cloud.isCloudActive()) return true;
       if (!dataUrl) {
         safeStorage.removeItem("c_edu_teacher_avatar_v4");
         return true;
       }
-      if (!isSafeAvatarDataUrl(dataUrl)) return false;
+      if (!isSafeAvatarUrl(dataUrl)) return false;
       return safeStorage.setItem("c_edu_teacher_avatar_v4", dataUrl);
     },
     getSession() {
@@ -1122,10 +2305,12 @@ const DataService = {
       };
     },
     setStudentSession(email) {
+      if (DataService.Cloud.isCloudActive()) return;
       safeStorage.setItem("c_edu_current_session_v4", email);
       safeStorage.setItem("c_edu_current_role_v4", "student");
     },
     setTeacherSession(name, email = "teacher@admin.local") {
+      if (DataService.Cloud.isCloudActive()) return;
       safeStorage.setItem("c_edu_current_role_v4", "teacher");
       safeStorage.setItem("c_edu_teacher_name", name);
       if (email) safeStorage.setItem("c_edu_current_session_v4", email);
@@ -1136,6 +2321,9 @@ const DataService = {
       safeStorage.removeItem("c_edu_teacher_name");
     },
     getTopLeaderboard(limit = 5) {
+      if (DataService.Cloud.isCloudActive()) {
+        return (cloudRealtimeState.topLeaderboard || []).slice(0, limit);
+      }
       return Object.values(this.getAll())
         .map(u => normalizeUserRecord({ ...u }))
         .filter(u => u && u.email && u.email !== "guest@example.com" && u.role !== 'teacher')
@@ -1143,9 +2331,13 @@ const DataService = {
         .slice(0, limit);
     }
   },
+
   Quests: {
     STORAGE_KEY: "c_edu_teacher_quests_v4",
     getAll() {
+      if (DataService.Cloud.isCloudActive()) {
+        return Array.isArray(cloudRealtimeState.quests) ? cloudRealtimeState.quests : [];
+      }
       try {
         const raw = safeStorage.getItem(this.STORAGE_KEY);
         const list = raw ? JSON.parse(raw) : [];
@@ -1153,102 +2345,115 @@ const DataService = {
       } catch (e) { return []; }
     },
     saveAll(list) {
+      if (DataService.Cloud.isCloudActive()) return;
       const normalized = Array.isArray(list) ? list : [];
       safeStorage.setItem(this.STORAGE_KEY, JSON.stringify(normalized));
-      DataService.Cloud.syncQuests(normalized);
     },
     create(quest) {
+      if (DataService.Cloud.isCloudActive()) {
+        DataService.Cloud.upsertQuestDoc(quest).catch((err) => {
+          showToast(`สร้างภารกิจบน Cloud ไม่สำเร็จ: ${err.message || err}`, "error");
+        });
+        return quest;
+      }
       const list = this.getAll();
       list.unshift(quest);
       this.saveAll(list);
       return quest;
     },
     update(id, patch) {
+      if (DataService.Cloud.isCloudActive()) {
+        DataService.Cloud.upsertQuestDoc({ id, ...patch }).catch((err) => {
+          showToast(`อัปเดตภารกิจบน Cloud ไม่สำเร็จ: ${err.message || err}`, "error");
+        });
+        return this.getAll();
+      }
       const list = this.getAll().map(q => q.id === id ? { ...q, ...patch } : q);
       this.saveAll(list);
       return list;
     },
     toggleActive(id) {
+      const cur = this.getAll().find(q => q.id === id);
+      if (DataService.Cloud.isCloudActive()) {
+        if (cur) {
+          DataService.Cloud.upsertQuestDoc({ id, active: cur.active === false ? true : false }).catch(() => {});
+        }
+        return this.getAll();
+      }
       const list = this.getAll().map(q => q.id === id ? { ...q, active: !q.active } : q);
       this.saveAll(list);
       return list;
     },
     remove(id) {
+      if (DataService.Cloud.isCloudActive()) {
+        DataService.Cloud.deleteQuestDoc(id).catch((err) => {
+          showToast(`ลบภารกิจบน Cloud ไม่สำเร็จ: ${err.message || err}`, "error");
+        });
+        return this.getAll();
+      }
       const list = this.getAll().filter(q => q.id !== id);
       this.saveAll(list);
       return list;
     }
   },
+
   Kahoot: {
     loadSessions() {
+      if (typeof loadActiveKahootSessions === 'function') {
+        return loadActiveKahootSessions();
+      }
       try {
         const raw = safeStorage.getItem("c_edu_active_kahoot_sessions_v4");
         return raw ? JSON.parse(raw) : {};
       } catch (e) { return {}; }
     },
     saveSessions(sessions) {
+      if (DataService.Cloud.isCloudActive()) return;
       safeStorage.setItem("c_edu_active_kahoot_sessions_v4", JSON.stringify(sessions || {}));
     }
   },
+
   Shorts: {
     async listMeta() {
-      const localList = await ShortsDB.getAllMeta().catch(() => []);
-      if (DataService.Cloud.getBackendMode() === 'firebase') {
+      // Cloud as Single Source of Truth: NEVER union IndexedDB when Firebase is active (prevents Ghost Data)
+      if (DataService.Cloud.isCloudActive()) {
+        if (Array.isArray(cloudRealtimeState.shorts) && cloudRealtimeState.shorts.length > 0) {
+          return cloudRealtimeState.shorts;
+        }
         const cloudList = await DataService.Cloud.fetchShortsMetaFromCloud();
-        if (Array.isArray(cloudList)) {
-          const mergedMap = {};
-          localList.forEach(item => { if (item && item.id) mergedMap[item.id] = item; });
-          for (const item of cloudList) {
-            if (!item || !item.id) continue;
-            mergedMap[item.id] = { ...(mergedMap[item.id] || {}), ...item };
-            await ShortsDB.upsertMeta(mergedMap[item.id]).catch(() => {});
-          }
-          return Object.values(mergedMap)
-            .map(s => ({
-              ...s,
-              comments: Array.isArray(s.comments) ? s.comments : [],
-              likedBy: Array.isArray(s.likedBy) ? s.likedBy : [],
-              shares: Number(s.shares || 0)
-            }))
-            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        }
+        return Array.isArray(cloudList) ? cloudList : [];
       }
-      return localList;
+      return await ShortsDB.getAllMeta().catch(() => []);
     },
-    getVideoBlob(id) { return ShortsDB.getVideoBlob(id); },
-    async saveShort(meta, blob) {
-      const ok = await ShortsDB.saveShort(meta, blob);
-      if (DataService.Cloud.getBackendMode() === 'firebase') {
-        const cloudUrl = await DataService.Cloud.uploadShortToCloud(meta, blob);
-        if (cloudUrl) {
-          meta.cloudUrl = cloudUrl;
-          await ShortsDB.updateMeta(meta.id, (cur) => ({ ...cur, cloudUrl })).catch(() => {});
-        }
-      }
-      return ok;
+    getVideoBlob(id) {
+      if (DataService.Cloud.isCloudActive()) return Promise.resolve(null);
+      return ShortsDB.getVideoBlob(id);
     },
-    async updateMeta(id, patchFn) {
-      let updated = await ShortsDB.updateMeta(id, patchFn);
-      if (!updated) {
-        const fallbackItem = (cachedShortsMeta || []).find(s => s && s.id === id);
-        if (fallbackItem) {
-          updated = patchFn({ ...fallbackItem });
-          await ShortsDB.upsertMeta(updated).catch(() => {});
-        }
+    async saveShort(meta, videoBlob, thumbBlob = null, onProgress = null) {
+      if (DataService.Cloud.isCloudActive()) {
+        return await DataService.Cloud.uploadShortAssetsToCloud(meta, videoBlob, thumbBlob, onProgress);
       }
-      if (updated && DataService.Cloud.getBackendMode() === 'firebase') {
-        DataService.Cloud.syncShortMeta(updated);
-      }
-      return updated;
+      return await ShortsDB.saveShort(meta, videoBlob);
     },
-    async deleteShort(id) {
-      const ok = await ShortsDB.deleteShort(id);
-      if (DataService.Cloud.getBackendMode() === 'firebase') {
-        DataService.Cloud.deleteShortFromCloud(id);
+    async updateMeta(id, patchFn, cloudPatchFields = null) {
+      if (DataService.Cloud.isCloudActive()) {
+        if (cloudPatchFields) {
+          await DataService.Cloud.updateShortMetaFields(id, cloudPatchFields);
+        }
+        return cloudRealtimeState.shorts.find(s => s.id === id) || null;
       }
-      return ok;
+      return await ShortsDB.updateMeta(id, patchFn);
+    },
+    async deleteShort(id, knownItem = null) {
+      if (DataService.Cloud.isCloudActive()) {
+        return await DataService.Cloud.deleteShortFromCloud(id, knownItem);
+      }
+      return await ShortsDB.deleteShort(id);
     },
     async estimateStorage() {
+      if (DataService.Cloud.isCloudActive()) {
+        return { supported: false, usage: 0, quota: 0, remaining: Infinity, cloud: true };
+      }
       if (navigator.storage && typeof navigator.storage.estimate === 'function') {
         try {
           const est = await navigator.storage.estimate();
@@ -1264,11 +2469,13 @@ const DataService = {
 
 function createDefaultUnauthUser() {
   return {
+    uid: "",
     email: "guest@example.com",
     name: "เข้าสู่ระบบ",
     year: "บัญชีนักเรียน / ครูผู้สอน",
     role: "student",
     isLoggedIn: false,
+    avatarUrl: "",
     avatarDataUrl: "",
     xp: 0,
     currentUnit: 1,
@@ -1361,7 +2568,7 @@ function getTeacherQuestProgress(quest) {
   return { current: Math.min(current, target), target, met: current >= target };
 }
 
-function evaluateTeacherQuests(silent = false) {
+function evaluateTeacherQuests(silent = false, options = {}) {
   if (!currentUser || !currentUser.isLoggedIn || currentUser.role === 'teacher') return;
   normalizeUserRecord(currentUser);
   const quests = DataService.Quests.getAll().filter(q => q.active !== false);
@@ -1383,7 +2590,7 @@ function evaluateTeacherQuests(silent = false) {
         xpReward: xpBonus,
         earnedAt: Date.now()
       });
-      recordUserActivity("teacher_quest", currentUser.currentUnit || 1, `สำเร็จภารกิจครู "${quest.title}" (+${xpBonus} XP · ${rewardName})`);
+      recordUserActivity("teacher_quest", currentUser.currentUnit || 1, `สำเร็จภารกิจครู "${quest.title}" (+${xpBonus} XP · ${rewardName})`, { deferSave: true });
       anyRewarded = true;
       if (!silent) {
         showToast(`สำเร็จภารกิจพิเศษ "${quest.title}" รับ +${xpBonus} XP และรางวัล "${rewardName}"!`, "success");
@@ -1392,7 +2599,9 @@ function evaluateTeacherQuests(silent = false) {
   });
 
   if (anyRewarded) {
-    saveCurrentProgress();
+    if (!options || !options.deferSave) {
+      saveCurrentProgress();
+    }
     if (typeof renderHomeDashboard === 'function') renderHomeDashboard();
   }
 }
@@ -1421,7 +2630,7 @@ function claimManualTeacherQuest(questId) {
     xpReward: xpBonus,
     earnedAt: Date.now()
   });
-  recordUserActivity("teacher_quest", currentUser.currentUnit || 1, `ส่งภารกิจพิเศษ "${quest.title}" (+${xpBonus} XP · ${rewardName})`);
+  recordUserActivity("teacher_quest", currentUser.currentUnit || 1, `ส่งภารกิจพิเศษ "${quest.title}" (+${xpBonus} XP · ${rewardName})`, { deferSave: true });
   checkAndUnlockBadges(false);
   saveCurrentProgress();
   launchConfetti();
@@ -1432,7 +2641,7 @@ function claimManualTeacherQuest(questId) {
   }
 }
 
-function trackDailyQuestProgress(questType, shortId = null) {
+function trackDailyQuestProgress(questType, shortId = null, options = {}) {
   if (!currentUser || !currentUser.isLoggedIn || currentUser.role === 'teacher') return;
   ensureDailyQuestReset();
   if (questType === 'studyOrQuiz') {
@@ -1458,8 +2667,10 @@ function trackDailyQuestProgress(questType, shortId = null) {
     showToast("ภารกิจรายวันครบทั้ง 5 ข้อแล้ว! รับโบนัส +30 XP", "success");
   }
   checkAndUnlockBadges(false);
-  evaluateTeacherQuests(false);
-  saveCurrentProgress();
+  evaluateTeacherQuests(false, { deferSave: true });
+  if (!options || !options.deferSave) {
+    saveCurrentProgress();
+  }
   if (typeof renderHomeDashboard === 'function') renderHomeDashboard();
 }
 
@@ -1540,9 +2751,10 @@ function claimLabXpOnce(labId, xpAmount = 10, label = "ทดลองห้อ�
     return false;
   }
   currentUser.claimedLabXp.push(labId);
-  addXpReward(xpAmount, label);
-  recordUserActivity("lab_xp", currentUser.currentUnit || 1, `พิชิตมินิเกม: ${label} (+${xpAmount} XP)`);
-  trackDailyQuestProgress('playLab');
+  addXpReward(xpAmount, label, { deferSave: true });
+  recordUserActivity("lab_xp", currentUser.currentUnit || 1, `พิชิตมินิเกม: ${label} (+${xpAmount} XP)`, { deferSave: true });
+  trackDailyQuestProgress('playLab', null, { deferSave: true });
+  saveCurrentProgress();
   refreshLabXpFooter(labId, xpAmount, label);
   showToast(`สำเร็จภารกิจแล็บ! ได้รับ +${xpAmount} XP (${currentUser.claimedLabXp.length}/25 แล็บ)`, "success");
   return true;
@@ -1567,22 +2779,24 @@ function refreshLabXpFooter(labId, xpAmount = 10, label = "ทดลองมิ
 
 function getLabXpFooterHtml(labId, xpAmount = 10, label = "ทดลองมินิเกม") {
   const isClaimed = (currentUser.role !== 'teacher') && Array.isArray(currentUser.claimedLabXp) && currentUser.claimedLabXp.includes(labId);
+  const safeLabId = escapeHtml(labId);
+  const safeXp = Number(xpAmount || 10);
   const safeLabel = escapeHtml(label);
   return `
-    <div class="lab-xp-footer ${isClaimed ? 'claimed' : ''}" id="labFooter_${labId}">
-      <div id="labFooterStatus_${labId}" style="font-size:0.8rem; font-weight:700; color:#334155; display:flex; align-items:center; gap:6px;">
+    <div class="lab-xp-footer ${isClaimed ? 'claimed' : ''}" id="labFooter_${safeLabId}">
+      <div id="labFooterStatus_${safeLabId}" style="font-size:0.8rem; font-weight:700; color:#334155; display:flex; align-items:center; gap:6px;">
         <span class="svg-ico" style="color:${isClaimed ? '#059669' : '#4F46E5'};">${getSymbolIcon(isClaimed ? 'checkCircle' : 'sparkles', 16)}</span>
-        <span>${isClaimed ? `ได้รับโบนัส +${xpAmount} XP จากแล็บนี้แล้ว` : `รับโบนัส +${xpAmount} XP เมื่อบันทึกผล`}</span>
+        <span>${isClaimed ? `ได้รับโบนัส +${safeXp} XP จากแล็บนี้แล้ว` : `รับโบนัส +${safeXp} XP เมื่อบันทึกผล`}</span>
       </div>
-      <button type="button" class="btn-lab-claim ${isClaimed ? 'claimed' : ''}" id="btnClaimLab_${labId}" onclick="claimLabXpOnce('${labId}', ${xpAmount}, '${safeLabel}')">
+      <button type="button" class="btn-lab-claim ${isClaimed ? 'claimed' : ''}" id="btnClaimLab_${safeLabId}" data-lab-id="${safeLabId}" data-lab-xp="${safeXp}" data-lab-label="${safeLabel}">
         <span class="svg-ico">${getSymbolIcon(isClaimed ? 'check' : 'star', 15)}</span>
-        <span>${isClaimed ? 'รับ XP แล้ว' : `บันทึกผลการทดลอง (+${xpAmount} XP)`}</span>
+        <span>${isClaimed ? 'รับ XP แล้ว' : `บันทึกผลการทดลอง (+${safeXp} XP)`}</span>
       </button>
     </div>
   `;
 }
 
-function recordUserActivity(type, unitId, detailText) {
+function recordUserActivity(type, unitId, detailText, options = {}) {
   if (!currentUser || !currentUser.isLoggedIn || currentUser.role === 'teacher') return;
   normalizeUserRecord(currentUser);
   const now = Date.now();
@@ -1602,16 +2816,76 @@ function recordUserActivity(type, unitId, detailText) {
     currentUser.activityHistory = hist.slice(hist.length - 80);
   }
   checkAndUnlockBadges(false);
-  saveCurrentProgress();
+  if (!options || !options.deferSave) {
+    saveCurrentProgress();
+  }
 }
 
-function saveCurrentProgress() {
-  if (!currentUser || currentUser.role === 'teacher') return;
-  if (currentUser.isLoggedIn && currentUser.email !== "guest@example.com") {
+function cancelPendingCloudSave() {
+  if (cloudRealtimeState.pendingSaveTimer !== null) {
+    clearTimeout(cloudRealtimeState.pendingSaveTimer);
+    cloudRealtimeState.pendingSaveTimer = null;
+  }
+  cloudRealtimeState.pendingSavePatch = null;
+  cloudRealtimeState.pendingSaveFull = false;
+}
+
+function flushPendingCloudSave() {
+  if (cloudRealtimeState.pendingSaveTimer !== null) {
+    clearTimeout(cloudRealtimeState.pendingSaveTimer);
+    cloudRealtimeState.pendingSaveTimer = null;
+  }
+  const useFull = cloudRealtimeState.pendingSaveFull;
+  const patchToSend = useFull ? null : cloudRealtimeState.pendingSavePatch;
+  cloudRealtimeState.pendingSavePatch = null;
+  cloudRealtimeState.pendingSaveFull = false;
+
+  if (!currentUser || !currentUser.isLoggedIn) return;
+  if (DataService.Cloud.isCloudActive() && currentUser.uid && currentUser.email !== "guest@example.com") {
+    DataService.Users.saveUser(currentUser, patchToSend);
+  }
+}
+
+function saveCurrentProgress(patchFields = null) {
+  if (!currentUser || !currentUser.isLoggedIn) return;
+  if (DataService.Cloud.isCloudActive()) {
+    if (currentUser.uid && currentUser.email !== "guest@example.com") {
+      if (patchFields && typeof patchFields === 'object' && !cloudRealtimeState.pendingSaveFull) {
+        cloudRealtimeState.pendingSavePatch = Object.assign(
+          cloudRealtimeState.pendingSavePatch || {},
+          patchFields
+        );
+      } else {
+        cloudRealtimeState.pendingSaveFull = true;
+        cloudRealtimeState.pendingSavePatch = null;
+      }
+      if (cloudRealtimeState.pendingSaveTimer !== null) {
+        clearTimeout(cloudRealtimeState.pendingSaveTimer);
+      }
+      cloudRealtimeState.pendingSaveTimer = setTimeout(() => {
+        flushPendingCloudSave();
+      }, 160);
+    }
+    updateTopAccountWidget();
+    return;
+  }
+  if (currentUser.role === 'teacher') return;
+  if (currentUser.email !== "guest@example.com") {
     DataService.Users.saveUser(currentUser);
   }
   updateTopAccountWidget();
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden" && cloudRealtimeState.pendingSaveTimer !== null) {
+    flushPendingCloudSave();
+  }
+});
+window.addEventListener("pagehide", () => {
+  if (cloudRealtimeState.pendingSaveTimer !== null) {
+    flushPendingCloudSave();
+  }
+});
 
 function showAuthError(msg) {
   const el = document.getElementById("loginErrorBanner");
@@ -1675,12 +2949,13 @@ function renderAvatarElement(el, userObj, shieldSize = 18) {
 }
 
 function buildAvatarHtml(userObj, sizePx = 32, fontSize = '0.82rem') {
+  const safeFont = (typeof fontSize === 'number') ? `${fontSize}px` : String(fontSize || '0.82rem');
   const nameStr = (userObj && userObj.name) ? userObj.name : "U";
   if (userObj && isSafeAvatarDataUrl(userObj.avatarDataUrl)) {
-    return `<span class="account-avatar" style="width:${sizePx}px;height:${sizePx}px;font-size:${fontSize};"><img class="avatar-photo" src="${userObj.avatarDataUrl}" alt="${escapeHtml(nameStr)}"></span>`;
+    return `<span class="account-avatar" style="width:${sizePx}px;height:${sizePx}px;font-size:${safeFont};"><img class="avatar-photo" src="${userObj.avatarDataUrl}" alt="${escapeHtml(nameStr)}"></span>`;
   }
   const cls = (userObj && userObj.role === 'teacher') ? "account-avatar teacher" : "account-avatar";
-  return `<span class="${cls}" style="width:${sizePx}px;height:${sizePx}px;font-size:${fontSize};">${escapeHtml(nameStr.charAt(0).toUpperCase())}</span>`;
+  return `<span class="${cls}" style="width:${sizePx}px;height:${sizePx}px;font-size:${safeFont};">${escapeHtml(nameStr.charAt(0).toUpperCase())}</span>`;
 }
 
 let avatarCropState = {
@@ -1869,20 +3144,25 @@ function closeAvatarCropModal() {
   if (inp) inp.value = "";
 }
 
-function persistCurrentUserAvatar(dataUrl, isRemoval = false) {
+function persistCurrentUserAvatar(dataUrl, isRemoval = false, skipLocalSave = false) {
   if (!currentUser || !currentUser.isLoggedIn) return false;
   const prevAvatar = currentUser.avatarDataUrl || "";
+  const prevUrl = currentUser.avatarUrl || "";
   currentUser.avatarDataUrl = dataUrl;
+  currentUser.avatarUrl = dataUrl;
 
   let saved = true;
-  if (currentUser.role === 'teacher') {
-    saved = DataService.Users.setTeacherAvatar(dataUrl);
-  } else {
-    saved = DataService.Users.saveUser(currentUser);
+  if (!skipLocalSave && !DataService.Cloud.isCloudActive()) {
+    if (currentUser.role === 'teacher') {
+      saved = DataService.Users.setTeacherAvatar(dataUrl);
+    } else {
+      saved = DataService.Users.saveUser(currentUser);
+    }
   }
 
   if (!saved) {
     currentUser.avatarDataUrl = prevAvatar;
+    currentUser.avatarUrl = prevUrl;
     showToast("พื้นที่จัดเก็บของเบราว์เซอร์ไม่เพียงพอสำหรับบันทึกรูปโปรไฟล์", "error");
     return false;
   }
@@ -1903,12 +3183,44 @@ function persistCurrentUserAvatar(dataUrl, isRemoval = false) {
   return true;
 }
 
-function confirmSaveAvatarCrop() {
-  if (!avatarCropState.img) return;
+async function confirmSaveAvatarCrop() {
+  if (!avatarCropState.img || !currentUser || !currentUser.isLoggedIn) return;
   const outCanvas = document.createElement("canvas");
   outCanvas.width = 192;
   outCanvas.height = 192;
   renderAvatarCropToCanvas(outCanvas);
+
+  if (DataService.Cloud.isCloudActive() && currentUser.uid) {
+    const saveBtn = document.querySelector("#avatarCropModal .btn-primary");
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.innerText = "กำลังอัปโหลดรูปโปรไฟล์...";
+    }
+    try {
+      const blob = await new Promise((resolve) => outCanvas.toBlob(resolve, "image/jpeg", 0.86));
+      outCanvas.width = 0;
+      outCanvas.height = 0;
+      if (!blob) throw new Error("ไม่สามารถแปลงรูปภาพเป็น JPEG ได้");
+      const downloadUrl = await DataService.Cloud.uploadAvatarBlob(currentUser.uid, blob);
+      if (!downloadUrl || !isSafeAvatarUrl(downloadUrl)) {
+        throw new Error("ไม่ได้รับ URL รูปโปรไฟล์จาก Cloud Storage");
+      }
+      persistCurrentUserAvatar(downloadUrl, false, true);
+      closeAvatarCropModal();
+      playSfx('success');
+      showToast("อัปโหลดและซิงก์รูปโปรไฟล์ขึ้น Cloud เรียบร้อยแล้ว!", "success");
+    } catch (err) {
+      console.error("Cloud avatar upload error:", err);
+      showToast(`อัปโหลดรูปโปรไฟล์ไม่สำเร็จ: ${err.message || err}`, "error");
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.innerText = "บันทึกรูปโปรไฟล์";
+      }
+    }
+    return;
+  }
+
   const dataUrl = outCanvas.toDataURL("image/jpeg", 0.86);
   outCanvas.width = 0;
   outCanvas.height = 0;
@@ -1926,7 +3238,7 @@ function confirmSaveAvatarCrop() {
 }
 
 async function handleRemoveAvatar() {
-  if (!currentUser || !currentUser.isLoggedIn || !currentUser.avatarDataUrl) return;
+  if (!currentUser || !currentUser.isLoggedIn || !(currentUser.avatarUrl || currentUser.avatarDataUrl)) return;
   const ok = await showConfirmModal({
     title: "ยืนยันการลบรูปโปรไฟล์",
     message: "ต้องการลบรูปโปรไฟล์และกลับไปใช้ตัวอักษรย่อเริ่มต้นใช่หรือไม่?",
@@ -1934,6 +3246,19 @@ async function handleRemoveAvatar() {
     danger: true
   });
   if (!ok) return;
+
+  if (DataService.Cloud.isCloudActive() && currentUser.uid) {
+    try {
+      await DataService.Cloud.deleteAvatarFromStorage(currentUser.uid);
+      persistCurrentUserAvatar("", true, true);
+      playSfx('pop');
+      showToast("ลบรูปโปรไฟล์ออกจาก Cloud เรียบร้อยแล้ว", "info");
+    } catch (err) {
+      showToast(`ลบรูปโปรไฟล์ไม่สำเร็จ: ${err.message || err}`, "error");
+    }
+    return;
+  }
+
   if (persistCurrentUserAvatar("", true)) {
     playSfx('pop');
     showToast("ลบรูปโปรไฟล์เรียบร้อยแล้ว", "info");
@@ -1969,15 +3294,32 @@ function closeProfileModal() {
   document.getElementById("profileModal").classList.add("hidden");
 }
 
-function handleProfileUpdate(e) {
+async function handleProfileUpdate(e) {
   e.preventDefault();
   if (!currentUser || !currentUser.isLoggedIn) return;
   const newName = document.getElementById("profileEditName").value.trim();
   if (!newName) return;
 
   currentUser.name = newName;
-  if (currentUser.role === 'teacher') {
-    DataService.Users.setTeacherSession(newName);
+  if (DataService.Cloud.isCloudActive() && currentUser.uid) {
+    const patch = { name: newName };
+    if (currentUser.role !== 'teacher') {
+      const newYear = document.getElementById("profileEditYear").value;
+      currentUser.year = newYear;
+      patch.year = newYear;
+      recordUserActivity("profile_update", currentUser.currentUnit || 1, `อัปเดตข้อมูลบัญชี (${newName})`);
+    }
+    try {
+      await DataService.Cloud.updateUserFields(currentUser.uid, patch);
+      if (DataService.Cloud._auth && DataService.Cloud._auth.currentUser) {
+        await DataService.Cloud._auth.currentUser.updateProfile({ displayName: newName }).catch(() => {});
+      }
+    } catch (err) {
+      showToast(`อัปเดตข้อมูลบน Cloud ไม่สำเร็จ: ${err.message || err}`, "error");
+      return;
+    }
+  } else if (currentUser.role === 'teacher') {
+    DataService.Users.setTeacherSession(newName, currentUser.email);
   } else {
     const newYear = document.getElementById("profileEditYear").value;
     currentUser.year = newYear;
@@ -1991,6 +3333,49 @@ function handleProfileUpdate(e) {
   showToast("อัปเดตข้อมูลบัญชีเรียบร้อยแล้ว", "success");
 }
 
+let _activeBoundAuthUid = null;
+let _isExplicitAuthSubmit = false;
+let teacherAuthMode = "signin";
+
+function applyAuthenticatedUserSession(profile, options = {}) {
+  const normalized = normalizeUserRecord({ ...profile, isLoggedIn: true });
+  currentUser = normalized;
+  _activeBoundAuthUid = normalized.uid || null;
+
+  if (currentUser.role !== 'teacher') {
+    updateDailyStreak();
+    ensureDailyQuestReset();
+    checkAndUnlockBadges(true);
+    evaluateTeacherQuests(true);
+    if (!options.skipInitialSave) {
+      saveCurrentProgress();
+    }
+  }
+
+  if (DataService.Cloud.isCloudActive() && currentUser.uid) {
+    DataService.Cloud.subscribeCurrentUser(currentUser.uid, (fresh) => {
+      if (!currentUser || !currentUser.isLoggedIn || currentUser.uid !== fresh.uid) return;
+      currentUser = normalizeUserRecord({ ...fresh, isLoggedIn: true });
+      updateTopAccountWidget();
+      if (typeof renderHomeDashboard === 'function') renderHomeDashboard();
+      if (!document.getElementById("accountSection")?.classList.contains("hidden") && typeof renderAccountPage === 'function') {
+        renderAccountPage();
+      }
+      if (!document.getElementById("analyticsSection")?.classList.contains("hidden") && typeof renderAnalyticsView === 'function') {
+        renderAnalyticsView();
+      }
+      const overviewEl = document.getElementById("unitListView");
+      if (!document.getElementById("learnSection")?.classList.contains("hidden") && overviewEl && !overviewEl.classList.contains("hidden")) {
+        renderUnitCards();
+      }
+    });
+    DataService.Cloud.subscribeSharedInbox(currentUser.uid);
+    if (currentUser.role === 'teacher') {
+      DataService.Cloud.subscribeAllStudents();
+    }
+  }
+}
+
 async function handleLogout() {
   const ok = await showConfirmModal({
     title: "ยืนยันการออกจากระบบ",
@@ -2001,9 +3386,13 @@ async function handleLogout() {
   if (!ok) return;
 
   stopTopicAudio();
+  clearInterval(quizTimer);
+  if (typeof clearActiveMiniGameTimers === 'function') clearActiveMiniGameTimers();
+  if (typeof clearMonitorPlayerListeners === 'function') clearMonitorPlayerListeners(null);
+  cancelPendingCloudSave();
+  _activeBoundAuthUid = null;
   DataService.Users.clearSession();
   await DataService.Cloud.signOut();
-  const clearedAiKey = (typeof clearAiApiKeyOnLogout === 'function') ? clearAiApiKeyOnLogout() : false;
 
   currentUser = createDefaultUnauthUser();
   updateTopAccountWidget();
@@ -2012,11 +3401,9 @@ async function handleLogout() {
   refreshShortsUI();
   if (typeof renderHomeDashboard === 'function') renderHomeDashboard();
   if (typeof renderAccountPage === 'function') renderAccountPage();
+  syncBodyScrollLock();
   playSfx('pop');
-  showToast(
-    clearedAiKey ? "ออกจากระบบและล้าง API Key ออกจากเครื่องเรียบร้อยแล้ว" : "ออกจากระบบเรียบร้อยแล้ว",
-    "info"
-  );
+  showToast("ออกจากระบบเรียบร้อยแล้ว", "info");
 }
 
 function switchStudentAuthMode(mode) {
@@ -2051,16 +3438,56 @@ async function handleStudentSignIn(e) {
     submitBtn.innerText = "กำลังตรวจสอบบัญชี...";
   }
 
+  _isExplicitAuthSubmit = true;
   try {
-    let db = DataService.Users.getAll();
-    if (DataService.Cloud.getBackendMode() === 'firebase') {
-      const cloudRec = await DataService.Cloud.fetchUserByEmail(email);
-      if (cloudRec) {
-        db = DataService.Users.getAll();
+    // Cloud Mode: Firebase Authentication (Single Source of Truth)
+    if (DataService.Cloud.isCloudActive()) {
+      const cred = await DataService.Cloud._auth.signInWithEmailAndPassword(email, pass);
+      const uid = cred.user.uid;
+      let profile = await DataService.Cloud.fetchUserByUid(uid);
+
+      if (profile && profile.role === 'teacher') {
+        await DataService.Cloud.signOut();
+        showAuthError("บัญชีนี้มีสิทธิ์เป็นครูผู้สอน กรุณาเข้าสู่ระบบผ่านแท็บ 'ครูผู้สอน'");
+        return;
       }
-      await DataService.Cloud.fetchQuestsFromCloud();
+
+      if (!profile) {
+        profile = normalizeUserRecord({
+          uid,
+          email: cred.user.email || email,
+          name: cred.user.displayName || email.split("@")[0],
+          year: "ปวช.1",
+          role: "student",
+          isLoggedIn: true,
+          xp: 0,
+          currentUnit: 1,
+          currentTopicIdx: 0,
+          currentTopic: "1.1 ยุคและระดับของภาษาคอมพิวเตอร์",
+          units: createEmptyUnitsMap(),
+          badges: ["first_step"]
+        });
+        await DataService.Cloud._db.collection("users").doc(uid).set(buildCloudUserPayload(profile));
+        await DataService.Cloud.syncPublicLeaderboard(profile);
+      }
+
+      applyAuthenticatedUserSession(profile, { skipInitialSave: true });
+      recordUserActivity("login", currentUser.currentUnit || 1, `เข้าสู่ระบบ (${currentUser.currentTopic || "หน่วยที่ 1"})`, { deferSave: true });
+      await DataService.Cloud.syncUser(currentUser);
+
+      updateTopAccountWidget();
+      closeLoginModal();
+      renderUnitCards();
+      await refreshShortsUI();
+      if (typeof renderHomeDashboard === 'function') renderHomeDashboard();
+      if (typeof renderAccountPage === 'function') renderAccountPage();
+      launchConfetti();
+      showToast(`ยินดีต้อนรับกลับคุณ ${currentUser.name}`, "success");
+      return;
     }
 
+    // Offline Local Demo Fallback
+    const db = DataService.Users.getAll();
     if (!db[email]) {
       showAuthError("ไม่พบบัญชีอีเมลนี้ในระบบ กรุณาตรวจสอบอีเมลหรือกด 'สมัครบัญชีใหม่'");
       return;
@@ -2093,12 +3520,13 @@ async function handleStudentSignIn(e) {
     launchConfetti();
     showToast(`ยินดีต้อนรับกลับคุณ ${currentUser.name}`, "success");
   } catch (err) {
-    showAuthError(`ไม่สามารถเข้าสู่ระบบได้: ${err.message || err}`);
-    showToast("เกิดข้อผิดพลาดในการเชื่อมต่อ — ลองใหม่อีกครั้ง", "error");
+    showAuthError(DataService.Cloud.isCloudActive() ? mapFirebaseAuthErrorThai(err) : `ไม่สามารถเข้าสู่ระบบได้: ${err.message || err}`);
+    showToast("ไม่สามารถเข้าสู่ระบบได้ กรุณาตรวจสอบอีเมลและรหัสผ่าน", "error");
   } finally {
+    _isExplicitAuthSubmit = false;
     if (submitBtn) {
       submitBtn.disabled = false;
-      submitBtn.innerText = "เข้าสู่ระบบ";
+      submitBtn.innerText = "เข้าสู่ระบบนักเรียน";
     }
   }
 }
@@ -2117,8 +3545,8 @@ async function handleStudentRegister(e) {
     showAuthError("กรุณาเลือกระดับชั้นปีการศึกษา");
     return;
   }
-  if (pass.length < 4) {
-    showAuthError("กรุณาตั้งรหัสผ่านอย่างน้อย 4 ตัวอักษร");
+  if (pass.length < 6) {
+    showAuthError("กรุณาตั้งรหัสผ่านอย่างน้อย 6 ตัวอักษร");
     return;
   }
   if (pass !== passConfirm) {
@@ -2131,18 +3559,60 @@ async function handleStudentRegister(e) {
     submitBtn.innerText = "กำลังสร้างบัญชี...";
   }
 
+  _isExplicitAuthSubmit = true;
   try {
-    let db = DataService.Users.getAll();
-    if (DataService.Cloud.getBackendMode() === 'firebase') {
-      const existingCloud = await DataService.Cloud.fetchUserByEmail(email);
-      if (existingCloud) {
-        showAuthError("อีเมลนี้ถูกลงทะเบียนไว้ในระบบ Cloud แล้ว กรุณาใช้แท็บ 'เข้าสู่ระบบ'");
-        return;
+    // Cloud Mode: Firebase Auth + Firestore users/{uid} (NO passwordHash stored!)
+    if (DataService.Cloud.isCloudActive()) {
+      const cred = await DataService.Cloud._auth.createUserWithEmailAndPassword(email, pass);
+      const uid = cred.user.uid;
+      if (cred.user && typeof cred.user.updateProfile === 'function') {
+        await cred.user.updateProfile({ displayName: name }).catch(() => {});
       }
-      await DataService.Cloud.fetchQuestsFromCloud();
-      db = DataService.Users.getAll();
+
+      const newProfile = normalizeUserRecord({
+        uid,
+        email,
+        name,
+        year,
+        role: "student",
+        isLoggedIn: true,
+        avatarUrl: "",
+        xp: 50,
+        currentUnit: 1,
+        currentTopicIdx: 0,
+        currentTopic: "1.1 ยุคและระดับของภาษาคอมพิวเตอร์",
+        units: createEmptyUnitsMap(),
+        likedShorts: [],
+        activityHistory: [{
+          id: "act_" + Date.now() + "_reg",
+          timestamp: Date.now(),
+          type: "register",
+          unitId: 1,
+          detail: "สร้างบัญชีใหม่และเริ่มต้นหน่วยที่ 1 (+50 XP)"
+        }],
+        badges: ["first_step"],
+        streak: { count: 1, lastDate: getTodayDateKey() },
+        dailyQuests: { date: getTodayDateKey(), login: true, studyOrQuiz: 0, playLabs: 0, watchShorts: 0, shortSocial: 0, bonusClaimed: false },
+        watchedShortsToday: []
+      });
+
+      await DataService.Cloud._db.collection("users").doc(uid).set(buildCloudUserPayload(newProfile));
+      await DataService.Cloud.syncPublicLeaderboard(newProfile);
+      applyAuthenticatedUserSession(newProfile, { skipInitialSave: true });
+
+      updateTopAccountWidget();
+      closeLoginModal();
+      renderUnitCards();
+      await refreshShortsUI();
+      if (typeof renderHomeDashboard === 'function') renderHomeDashboard();
+      if (typeof renderAccountPage === 'function') renderAccountPage();
+      launchConfetti();
+      showToast(`สมัครสมาชิกบน Cloud สำเร็จ! ยินดีต้อนรับ ${name} (+50 XP)`, "success");
+      return;
     }
 
+    // Offline Local Demo Fallback
+    const db = DataService.Users.getAll();
     if (db[email]) {
       showAuthError("อีเมลนี้ถูกลงทะเบียนไว้แล้ว กรุณาใช้แท็บ 'เข้าสู่ระบบ'");
       return;
@@ -2169,15 +3639,12 @@ async function handleStudentRegister(e) {
       activityHistory: [],
       badges: ["first_step"],
       streak: { count: 1, lastDate: getTodayDateKey() },
-      dailyQuests: { date: getTodayDateKey(), login: true, studyOrQuiz: 0, watchShorts: 0, bonusClaimed: false },
+      dailyQuests: { date: getTodayDateKey(), login: true, studyOrQuiz: 0, playLabs: 0, watchShorts: 0, shortSocial: 0, bonusClaimed: false },
       watchedShortsToday: []
     });
     recordUserActivity("register", 1, "สร้างบัญชีใหม่และเริ่มต้นหน่วยที่ 1 (+50 XP)");
 
     DataService.Users.saveUser(currentUser);
-    if (DataService.Cloud.getBackendMode() === 'firebase') {
-      await DataService.Cloud.syncUser(currentUser);
-    }
     DataService.Users.setStudentSession(email);
 
     updateTopAccountWidget();
@@ -2189,9 +3656,10 @@ async function handleStudentRegister(e) {
     launchConfetti();
     showToast(`สมัครสมาชิกสำเร็จ! ยินดีต้อนรับ ${name} (+50 XP)`, "success");
   } catch (err) {
-    showAuthError(`ไม่สามารถสมัครสมาชิกได้: ${err.message || err}`);
+    showAuthError(DataService.Cloud.isCloudActive() ? mapFirebaseAuthErrorThai(err) : `ไม่สามารถสมัครสมาชิกได้: ${err.message || err}`);
     showToast("บันทึกข้อมูลสมาชิกไม่สำเร็จ กรุณาลองใหม่", "error");
   } finally {
+    _isExplicitAuthSubmit = false;
     if (submitBtn) {
       submitBtn.disabled = false;
       submitBtn.innerText = "สร้างบัญชีและเข้าสู่ระบบ";
@@ -2199,36 +3667,74 @@ async function handleStudentRegister(e) {
   }
 }
 
+function switchTeacherAuthMode(mode) {
+  showAuthError("");
+  teacherAuthMode = (mode === 'register') ? 'register' : 'signin';
+  updateTeacherAuthFormUI();
+}
+
 function updateTeacherAuthFormUI() {
   const banner = document.getElementById("teacherAuthModeBanner");
   const hint = document.getElementById("teacherAuthSetupHint");
   const btn = document.getElementById("btnTeacherAuthSubmit");
   const emailInp = document.getElementById("loginTeacherEmail");
+  const nameWrap = document.getElementById("teacherNameWrap");
   const nameInp = document.getElementById("loginTeacherName");
+  const passConfirmWrap = document.getElementById("teacherPassConfirmWrap");
+  const passConfirmInp = document.getElementById("loginTeacherKeyConfirm");
   const adminWrap = document.getElementById("teacherAdminCodeWrap");
   const adminInp = document.getElementById("loginTeacherAdminCode");
-  const mode = DataService.Cloud.getBackendMode();
+  const tabSignIn = document.getElementById("subTabTeacherSignIn");
+  const tabReg = document.getElementById("subTabTeacherRegister");
+  const isCloud = DataService.Cloud.isCloudActive();
 
-  if (mode === 'firebase') {
-    if (adminWrap) adminWrap.classList.add("hidden");
-    if (adminInp) { adminInp.required = false; adminInp.value = ""; }
-    if (banner) banner.innerHTML = `<span class="svg-ico">${getSymbolIcon('shield', 15)}</span><span>โหมดฐานข้อมูล Cloud: Firebase Auth</span>`;
-    if (hint) hint.innerText = "ลงชื่อเข้าใช้ด้วยบัญชีครูที่ได้รับสิทธิ์ใน Firebase Console";
-    if (btn) btn.innerText = "เข้าสู่ระบบครูผู้สอน";
+  const storedCred = !isCloud ? DataService.TeacherAuth.getLocalCredential() : null;
+  const effectiveMode = (!isCloud && !storedCred) ? "register" : teacherAuthMode;
+
+  if (tabSignIn && tabReg) {
+    tabSignIn.classList.toggle("active", effectiveMode === "signin");
+    tabSignIn.classList.toggle("teacher-mode", effectiveMode === "signin");
+    tabReg.classList.toggle("active", effectiveMode === "register");
+    tabReg.classList.toggle("teacher-mode", effectiveMode === "register");
+  }
+
+  const showRegisterFields = (effectiveMode === "register");
+  if (nameWrap) nameWrap.classList.toggle("hidden", !showRegisterFields);
+  if (nameInp) nameInp.required = showRegisterFields;
+  if (passConfirmWrap) passConfirmWrap.classList.toggle("hidden", !showRegisterFields);
+  if (passConfirmInp) {
+    passConfirmInp.required = showRegisterFields;
+    if (!showRegisterFields) passConfirmInp.value = "";
+  }
+  if (adminWrap) adminWrap.classList.toggle("hidden", !showRegisterFields);
+  if (adminInp) {
+    adminInp.required = showRegisterFields;
+    if (!showRegisterFields) adminInp.value = "";
+  }
+
+  if (isCloud) {
+    if (showRegisterFields) {
+      if (banner) banner.innerHTML = `<span class="svg-ico">${getSymbolIcon('shield', 15)}</span><span>การกำหนดสิทธิ์ครูผู้สอน (Firebase Cloud)</span>`;
+      if (hint) hint.innerText = "เพื่อความปลอดภัยในโหมด Cloud กรุณาสร้างบัญชีและกำหนด role: \"teacher\" ใน Firebase Console (Firestore users/{uid} หรือ Custom Claims) แล้วลงชื่อเข้าใช้ผ่านแท็บ 'เข้าสู่ระบบครู'";
+      if (btn) btn.innerText = "ตรวจสอบวิธีตั้งสิทธิ์ครูบน Cloud";
+    } else {
+      if (banner) banner.innerHTML = `<span class="svg-ico">${getSymbolIcon('shield', 15)}</span><span>เข้าสู่ระบบครูผู้สอน (Firebase Cloud)</span>`;
+      if (hint) hint.innerText = "ลงชื่อเข้าใช้ด้วยบัญชีครูที่ผู้ดูแลระบบกำหนด role: \"teacher\" ไว้บน Firebase Console";
+      if (btn) btn.innerText = "เข้าสู่ระบบครูผู้สอน";
+    }
     return;
   }
 
-  const storedCred = DataService.TeacherAuth.getLocalCredential();
   if (!storedCred) {
-    if (adminWrap) adminWrap.classList.remove("hidden");
-    if (adminInp) adminInp.required = true;
-    if (banner) banner.innerHTML = `<span class="svg-ico">${getSymbolIcon('shield', 15)}</span><span>ตั้งค่าบัญชีครูผู้สอนครั้งแรก (Local Mode)</span>`;
-    if (hint) hint.innerText = "ต้องกรอกรหัสยืนยันสิทธิ์สถาบัน (Admin Setup Code) จากผู้ดูแลระบบเพื่อสร้างบัญชีครูครั้งแรก";
+    if (banner) banner.innerHTML = `<span class="svg-ico">${getSymbolIcon('shield', 15)}</span><span>ตั้งค่าบัญชีครูผู้สอนครั้งแรก (Local Demo Mode)</span>`;
+    if (hint) hint.innerText = "กรอกรหัสยืนยันสิทธิ์สถาบัน (Admin Setup Code) เพื่อสร้างบัญชีครูในเครื่องนี้";
     if (btn) btn.innerText = "สร้างบัญชีครูและเข้าสู่ระบบ";
+  } else if (showRegisterFields) {
+    if (banner) banner.innerHTML = `<span class="svg-ico">${getSymbolIcon('shield', 15)}</span><span>ตั้งค่าบัญชีครูใหม่ (Local Demo Mode)</span>`;
+    if (hint) hint.innerText = "การสร้างบัญชีครูใหม่ในโหมดเครื่องนี้จะต้องยืนยันด้วยรหัสสถาบัน (Admin Setup Code)";
+    if (btn) btn.innerText = "บันทึกบัญชีครูใหม่และเข้าสู่ระบบ";
   } else {
-    if (adminWrap) adminWrap.classList.add("hidden");
-    if (adminInp) { adminInp.required = false; adminInp.value = ""; }
-    if (banner) banner.innerHTML = `<span class="svg-ico">${getSymbolIcon('shield', 15)}</span><span>ยืนยันตัวตนครูผู้สอน (Local Mode)</span>`;
+    if (banner) banner.innerHTML = `<span class="svg-ico">${getSymbolIcon('shield', 15)}</span><span>ยืนยันตัวตนครูผู้สอน (Local Demo Mode)</span>`;
     if (hint) hint.innerHTML = `บัญชีที่ลงทะเบียน: <b>${escapeHTML(storedCred.email)}</b> · <a href="#" onclick="resetLocalTeacherAccount(); return false;" style="color:#6D28D9; font-weight:700;">ตั้งค่าบัญชีครูใหม่</a>`;
     if (btn) btn.innerText = "เข้าสู่ระบบครูผู้สอน";
     if (emailInp && !emailInp.value) emailInp.value = storedCred.email;
@@ -2256,6 +3762,7 @@ async function resetLocalTeacherAccount() {
   safeStorage.removeItem(DataService.TeacherAuth.LOCAL_CRED_KEY);
   const keyInp = document.getElementById("loginTeacherKey");
   if (keyInp) keyInp.value = "";
+  teacherAuthMode = "register";
   updateTeacherAuthFormUI();
   playSfx('success');
   showToast("ยืนยันสิทธิ์สำเร็จ — พร้อมตั้งค่าบัญชีครูผู้สอนใหม่แล้ว", "info");
@@ -2267,16 +3774,41 @@ async function handleTeacherLogin(e) {
   const email = (document.getElementById("loginTeacherEmail")?.value || "").trim().toLowerCase();
   const name = (document.getElementById("loginTeacherName")?.value || "").trim();
   const password = (document.getElementById("loginTeacherKey")?.value || "").trim();
+  const passConfirm = (document.getElementById("loginTeacherKeyConfirm")?.value || "").trim();
   const adminCode = (document.getElementById("loginTeacherAdminCode")?.value || "").trim();
   const submitBtn = document.getElementById("btnTeacherAuthSubmit");
+  const isCloud = DataService.Cloud.isCloudActive();
+  const effectiveMode = (!isCloud && !DataService.TeacherAuth.hasLocalCredential()) ? "register" : teacherAuthMode;
+
+  if (effectiveMode === "register") {
+    if (!name) {
+      showAuthError("กรุณากรอกชื่ออาจารย์ผู้สอน");
+      return;
+    }
+    if (password.length < 6) {
+      showAuthError("กรุณาตั้งรหัสผ่านอย่างน้อย 6 ตัวอักษร");
+      return;
+    }
+    if (password !== passConfirm) {
+      showAuthError("รหัสผ่านทั้งสองช่องไม่ตรงกัน กรุณาตรวจสอบอีกครั้ง");
+      return;
+    }
+  }
 
   if (submitBtn) {
     submitBtn.disabled = true;
     submitBtn.innerText = "กำลังตรวจสอบสิทธิ์...";
   }
 
+  _isExplicitAuthSubmit = true;
   try {
-    const authRes = await DataService.TeacherAuth.authenticate({ email, name, password, adminCode });
+    const authRes = await DataService.TeacherAuth.authenticate({
+      email,
+      name,
+      password,
+      adminCode,
+      mode: effectiveMode
+    });
     if (!authRes.ok) {
       showAuthError(authRes.error || "ไม่สามารถยืนยันตัวตนครูผู้สอนได้");
       return;
@@ -2285,32 +3817,35 @@ async function handleTeacherLogin(e) {
     const displayName = authRes.name || name || "ครูผู้สอน";
     const teacherEmail = authRes.email || email;
 
-    currentUser = {
-      email: teacherEmail,
-      name: displayName,
-      year: "ครูผู้สอน",
-      role: "teacher",
-      isLoggedIn: true,
-      avatarDataUrl: DataService.Users.getTeacherAvatar(),
-      xp: 999,
-      likedShorts: [],
-      receivedShorts: [],
-      activityHistory: [],
-      badges: BADGE_CATALOG.map(b => b.id),
-      streak: { count: 1, lastDate: getTodayDateKey() }
-    };
-
-    DataService.Users.setTeacherSession(displayName, teacherEmail);
-    if (DataService.Cloud.getBackendMode() === 'firebase') {
+    if (isCloud && authRes.profile) {
+      applyAuthenticatedUserSession(authRes.profile, { skipInitialSave: true });
       await DataService.Cloud.fetchAllUsersToLocalCache();
-      await DataService.Cloud.fetchQuestsFromCloud();
+    } else {
+      currentUser = normalizeUserRecord({
+        email: teacherEmail,
+        name: displayName,
+        year: "ครูผู้สอน",
+        role: "teacher",
+        isLoggedIn: true,
+        avatarDataUrl: DataService.Users.getTeacherAvatar(),
+        xp: 999,
+        likedShorts: [],
+        receivedShorts: [],
+        activityHistory: [],
+        badges: BADGE_CATALOG.map(b => b.id),
+        streak: { count: 1, lastDate: getTodayDateKey() }
+      });
+      DataService.Users.setTeacherSession(displayName, teacherEmail);
     }
 
     const keyInp = document.getElementById("loginTeacherKey");
     if (keyInp) keyInp.value = "";
+    const confirmInp = document.getElementById("loginTeacherKeyConfirm");
+    if (confirmInp) confirmInp.value = "";
     const adminInp = document.getElementById("loginTeacherAdminCode");
     if (adminInp) adminInp.value = "";
 
+    teacherAuthMode = "signin";
     updateTopAccountWidget();
     closeLoginModal();
     await refreshShortsUI();
@@ -2327,6 +3862,7 @@ async function handleTeacherLogin(e) {
   } catch (err) {
     showAuthError(`เกิดข้อผิดพลาดในการเข้าสู่ระบบ: ${err.message || err}`);
   } finally {
+    _isExplicitAuthSubmit = false;
     if (submitBtn) submitBtn.disabled = false;
     updateTeacherAuthFormUI();
   }
@@ -2339,6 +3875,7 @@ function updateTopAccountWidget() {
   const avatarEl = document.getElementById("widgetAvatar");
   const navTeacher = document.getElementById("navTeacher");
   const mNavTeacher = document.getElementById("mNavTeacher");
+  const mNavAnalytics = document.getElementById("mNavAnalytics");
   const btnLogout = document.getElementById("btnLogoutTop");
   const xpEl = document.getElementById("userXpCount");
 
@@ -2362,6 +3899,7 @@ function updateTopAccountWidget() {
     renderAvatarElement(avatarEl, currentUser, 16);
     navTeacher.classList.remove("hidden");
     if (mNavTeacher) mNavTeacher.classList.remove("hidden");
+    if (mNavAnalytics) mNavAnalytics.classList.add("hidden");
     btnLogout.classList.remove("hidden");
 
     if (heroSignInBtn) heroSignInBtn.classList.add("hidden");
@@ -2377,6 +3915,7 @@ function updateTopAccountWidget() {
     renderAvatarElement(avatarEl, currentUser, 16);
     navTeacher.classList.add("hidden");
     if (mNavTeacher) mNavTeacher.classList.add("hidden");
+    if (mNavAnalytics) mNavAnalytics.classList.remove("hidden");
     btnLogout.classList.remove("hidden");
 
     if (heroSignInBtn) heroSignInBtn.classList.add("hidden");
@@ -2393,6 +3932,7 @@ function updateTopAccountWidget() {
     renderAvatarElement(avatarEl, currentUser, 16);
     navTeacher.classList.add("hidden");
     if (mNavTeacher) mNavTeacher.classList.add("hidden");
+    if (mNavAnalytics) mNavAnalytics.classList.remove("hidden");
     btnLogout.classList.add("hidden");
 
     if (heroSignInBtn) heroSignInBtn.classList.remove("hidden");
@@ -2410,6 +3950,8 @@ function updateTopAccountWidget() {
   const pct = Math.round((completedUnits / 5) * 100);
   document.getElementById("topProgFill").style.width = `${pct}%`;
   document.getElementById("topProgPercent").innerText = `${pct}%`;
+  const mobileEdgeFill = document.getElementById("topMobileEdgeProgFill");
+  if (mobileEdgeFill) mobileEdgeFill.style.width = `${pct}%`;
 }
 
 // =========================================================
@@ -2651,6 +4193,34 @@ function releaseCanvasMemory(c) {
   } catch (e) {}
 }
 
+function getPreferredShortRecorderMime() {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return "";
+  }
+  const mimeCandidates = [
+    "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+    "video/mp4;codecs=avc1",
+    "video/mp4",
+    "video/webm;codecs=h264,opus",
+    "video/webm;codecs=h264",
+    "video/webm;codecs=vp8,opus",
+    "video/webm"
+  ];
+  return mimeCandidates.find(m => MediaRecorder.isTypeSupported(m)) || "";
+}
+
+function setShortCompatWarning(msg) {
+  const banner = document.getElementById("shortCompatWarningBanner");
+  if (!banner) return;
+  if (!msg) {
+    banner.classList.add("hidden");
+    banner.innerText = "";
+  } else {
+    banner.classList.remove("hidden");
+    banner.innerText = msg;
+  }
+}
+
 function resetShortUploadModalState() {
   if (pendingShortState.inspectVideoUrl) {
     URL.revokeObjectURL(pendingShortState.inspectVideoUrl);
@@ -2677,6 +4247,7 @@ function resetShortUploadModalState() {
   document.getElementById("shortUploadProgressWrap").classList.add("hidden");
   document.getElementById("shortProgressBar").style.width = "0%";
   document.getElementById("shortProgressPct").innerText = "0%";
+  setShortCompatWarning("");
   releaseCanvasMemory(document.getElementById("shortThumbPreviewCanvas"));
   const submitBtn = document.getElementById("btnSubmitUploadShort");
   submitBtn.disabled = true;
@@ -2694,11 +4265,20 @@ async function handleShortFilePicked(file) {
     return;
   }
 
-  // Check IndexedDB / browser storage quota before allocating frames
-  const storageEst = await DataService.Shorts.estimateStorage();
-  if (storageEst.supported && storageEst.remaining < file.size * 1.15) {
-    showToast(`พื้นที่จัดเก็บคงเหลือ (${formatBytesReadable(storageEst.remaining)}) ไม่เพียงพอสำหรับไฟล์ขนาด ${formatBytesReadable(file.size)}`, "error");
-    return;
+  setShortCompatWarning("");
+
+  // In Cloud Mode enforce <= 30MB Storage cap; in Local Demo check IndexedDB quota
+  if (DataService.Cloud.isCloudActive()) {
+    if (file.size > 30 * 1024 * 1024) {
+      showToast(`ไฟล์ขนาด ${formatBytesReadable(file.size)} เกินขีดจำกัดสูงสุด 30 MB ของ Cloud Storage กรุณาย่อขนาดไฟล์ก่อนอัปโหลด`, "error");
+      return;
+    }
+  } else {
+    const storageEst = await DataService.Shorts.estimateStorage();
+    if (storageEst.supported && storageEst.remaining < file.size * 1.15) {
+      showToast(`พื้นที่จัดเก็บคงเหลือ (${formatBytesReadable(storageEst.remaining)}) ไม่เพียงพอสำหรับไฟล์ขนาด ${formatBytesReadable(file.size)}`, "error");
+      return;
+    }
   }
 
   if (pendingShortState.inspectVideoUrl) {
@@ -2766,7 +4346,7 @@ async function handleShortFilePicked(file) {
     durEl.innerHTML = `<span style="color:#DC2626; font-weight:700; display:inline-flex; align-items:center; gap:5px;">${getSymbolIcon('xCircle', 14)} ความยาว ${dur.toFixed(1)} วินาที — เกินขีดจำกัดสูงสุด 60 วินาที ต่อ 1 คลิป!</span>`;
   }
 
-  // 2. Max 480p resolution check & auto-downscale sizing
+  // 2. Max 480p resolution check & Cross-OS MP4/WebM compatibility detection
   const shortSide = Math.min(w, h);
   const longSide = Math.max(w, h);
   const needsDownscale = (shortSide > 480 || longSide > 854);
@@ -2785,12 +4365,28 @@ async function handleShortFilePicked(file) {
 
   const resEl = document.getElementById("shortResolutionBadge");
   const submitBtn = document.getElementById("btnSubmitUploadShort");
+  const isCloud = DataService.Cloud.isCloudActive();
+  const isNativeMp4 = (file.type || "").toLowerCase().includes("mp4");
+  const isWebmFile = (file.type || "").toLowerCase().includes("webm");
+
   if (!needsDownscale) {
-    resEl.innerHTML = `<span style="color:#059669; font-weight:700; display:inline-flex; align-items:center; gap:5px;">${getSymbolIcon('checkCircle', 14)} คุณภาพ: ${w}×${h} (ผ่านเกณฑ์สูงสุด 480p)</span>`;
+    const osTag = (isCloud || isNativeMp4) ? " · MP4 รองรับ iOS/Android/PC 100%" : "";
+    resEl.innerHTML = `<span style="color:#059669; font-weight:700; display:inline-flex; align-items:center; gap:5px;">${getSymbolIcon('checkCircle', 14)} คุณภาพ: ${w}×${h} (ผ่านเกณฑ์สูงสุด 480p${osTag})</span>`;
     submitBtn.innerText = "เผยแพร่คลิปสั้น";
+    if (!isCloud && isWebmFile) {
+      setShortCompatWarning("แจ้งเตือน Cross-OS: ไฟล์ต้นฉบับเป็น WebM ซึ่งอาจเปิดเล่นไม่ได้บน iPhone/iPad (iOS Safari รุ่นเก่า) แนะนำให้อัปโหลดไฟล์ MP4 (H.264) เพื่อรองรับทุกอุปกรณ์");
+    }
+  } else if (isCloud) {
+    resEl.innerHTML = `<span style="color:#059669; font-weight:700; display:inline-flex; align-items:center; gap:5px;">${getSymbolIcon('checkCircle', 14)} ต้นฉบับ ${w}×${h} สูงกว่า 480p — ระบบ Cloud (Cloudinary) จะปรับเป็น 480p (30 FPS MP4) อัตโนมัติตอนเล่น</span>`;
+    submitBtn.innerText = "เผยแพร่คลิปสั้น";
+    setShortCompatWarning("");
   } else {
+    const prefMime = getPreferredShortRecorderMime();
     resEl.innerHTML = `<span style="color:#D97706; font-weight:700; display:inline-flex; align-items:center; gap:5px;">${getSymbolIcon('refreshCw', 14)} ต้นฉบับ ${w}×${h} สูงกว่า 480p — ระบบจะลดขนาดเป็น ${pendingShortState.targetWidth}×${pendingShortState.targetHeight} (480p) อัตโนมัติ</span>`;
     submitBtn.innerText = "แปลงเป็น 480p และเผยแพร่";
+    if (!prefMime || !prefMime.includes("mp4")) {
+      setShortCompatWarning("แจ้งเตือน Cross-OS: เบราว์เซอร์นี้รองรับการบีบอัดเป็น WebM เท่านั้น ซึ่ง iOS Safari รุ่นเก่าอาจเปิดดูไม่ได้ แนะนำให้ย่อคลิปเป็น MP4 (480p) ก่อนอัปโหลดเพื่อการเล่นที่ลื่นไหลทั้ง iOS/Android");
+    }
   }
 
   // 3. Generate initial thumbnail frame (strict <= 240px max dimension)
@@ -2929,13 +4525,11 @@ function transcodeVideoTo480p(file, targetW, targetH, durationSec, onProgress) {
         // Video-only fallback
       }
 
-      const mimeCandidates = [
-        "video/webm;codecs=vp9,opus",
-        "video/webm;codecs=vp8,opus",
-        "video/webm",
-        "video/mp4"
-      ];
-      const chosenMime = mimeCandidates.find(m => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m));
+      // Cross-OS priority: MP4 H.264 first (iOS Safari + Android + Desktop), then WebM fallback
+      const chosenMime = getPreferredShortRecorderMime();
+      if (chosenMime && !chosenMime.includes("mp4")) {
+        setShortCompatWarning("กำลังบีบอัดเป็น WebM (เบราว์เซอร์ไม่รองรับ MP4 H.264 Recorder) — อาจไม่รองรับบน iOS Safari รุ่นเก่า");
+      }
       const recorderOpts = chosenMime
         ? { mimeType: chosenMime, videoBitsPerSecond: 900000 }
         : { videoBitsPerSecond: 900000 };
@@ -3027,14 +4621,22 @@ async function handleShortUploadSubmit(e) {
 
   try {
     const thumbCanvas = document.getElementById("shortThumbPreviewCanvas");
-    // Guarantee <= 240px max thumbnail output
+    // Guarantee <= 240px max thumbnail output (Blob for Cloud Storage + DataURL for Local Demo)
     let thumbDataUrl = "";
+    let thumbBlob = null;
     if (thumbCanvas && thumbCanvas.width > 0 && thumbCanvas.height > 0) {
-      thumbDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.72);
+      if (DataService.Cloud.isCloudActive()) {
+        thumbBlob = await new Promise((resolve) => thumbCanvas.toBlob(resolve, "image/jpeg", 0.78));
+      } else {
+        thumbDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.72);
+      }
     }
 
+    const isCloud = DataService.Cloud.isCloudActive();
     let finalBlob = pendingShortState.file;
-    if (pendingShortState.needsDownscale) {
+    // Transcode on browser Canvas/MediaRecorder ONLY in Offline Local Demo mode;
+    // in Cloud mode upload original file directly so Cloudinary delivers smooth 480p 30 FPS MP4.
+    if (pendingShortState.needsDownscale && !isCloud) {
       progWrap.classList.remove("hidden");
       progLabel.innerText = `กำลังแปลงเป็น ${pendingShortState.targetWidth}×${pendingShortState.targetHeight} (480p)...`;
       finalBlob = await transcodeVideoTo480p(
@@ -3049,15 +4651,23 @@ async function handleShortUploadSubmit(e) {
       );
     }
 
-    const estAfter = await DataService.Shorts.estimateStorage();
-    if (estAfter.supported && estAfter.remaining < finalBlob.size * 1.1) {
-      throw new Error(`พื้นที่จัดเก็บเบราว์เซอร์ไม่เพียงพอ (เหลือ ${formatBytesReadable(estAfter.remaining)})`);
+    if (isCloud) {
+      if (finalBlob.size > 30 * 1024 * 1024) {
+        throw new Error(`ไฟล์ขนาด ${formatBytesReadable(finalBlob.size)} เกินขีดจำกัด 30 MB ของ Cloud Storage`);
+      }
+    } else {
+      const estAfter = await DataService.Shorts.estimateStorage();
+      if (estAfter.supported && estAfter.remaining < finalBlob.size * 1.1) {
+        throw new Error(`พื้นที่จัดเก็บเบราว์เซอร์ไม่เพียงพอ (เหลือ ${formatBytesReadable(estAfter.remaining)})`);
+      }
     }
 
     progWrap.classList.remove("hidden");
-    progLabel.innerText = "กำลังบันทึกลงคลังข้อมูลถาวร...";
-    progBar.style.width = "100%";
-    progPct.innerText = "100%";
+    progLabel.innerText = DataService.Cloud.isCloudActive()
+      ? "กำลังอัปโหลดวิดีโอขึ้น Cloud (Cloudinary)..."
+      : "กำลังบันทึกลงคลังข้อมูลถาวร...";
+    progBar.style.width = DataService.Cloud.isCloudActive() ? "0%" : "100%";
+    progPct.innerText = DataService.Cloud.isCloudActive() ? "0%" : "100%";
 
     const meta = {
       id: "short_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
@@ -3068,25 +4678,38 @@ async function handleShortUploadSubmit(e) {
       height: pendingShortState.targetHeight,
       qualityLabel: "480p",
       fileSizeBytes: finalBlob.size,
-      mimeType: finalBlob.type || "video/webm",
+      mimeType: finalBlob.type || "video/mp4",
       views: 0,
       likes: 0,
       likedBy: [],
       comments: [],
+      commentCount: 0,
       shares: 0,
       createdAt: Date.now(),
+      uploaderUid: currentUser.uid || "",
       uploaderName: currentUser.name,
       uploaderEmail: currentUser.email,
       thumbDataUrl: thumbDataUrl
     };
 
-    await DataService.Shorts.saveShort(meta, finalBlob);
+    await DataService.Shorts.saveShort(meta, finalBlob, thumbBlob, (pct) => {
+      progBar.style.width = `${pct}%`;
+      progPct.innerText = `${pct}%`;
+      progLabel.innerText = pct < 100
+        ? `กำลังอัปโหลดขึ้น Cloud Storage (${pct}%)...`
+        : "กำลังบันทึกข้อมูลคลิปลง Firestore...";
+    });
     pendingShortState.isTranscoding = false;
     notifyShortsUpdated();
     await refreshShortsUI();
     closeShortUploadModal();
     launchConfetti();
-    showToast("เผยแพร่คลิปสั้นขึ้นหน้าหลักเรียบร้อยแล้ว!", "success");
+    showToast(
+      DataService.Cloud.isCloudActive()
+        ? "อัปโหลดคลิปสั้นขึ้น Cloud เรียบร้อยแล้ว — นักเรียนทุกคนดูได้ทันที!"
+        : "เผยแพร่คลิปสั้นขึ้นหน้าหลักเรียบร้อยแล้ว!",
+      "success"
+    );
   } catch (err) {
     pendingShortState.isTranscoding = false;
     submitBtn.disabled = false;
@@ -3170,10 +4793,11 @@ function renderMainShortsShelf() {
   let html = visibleList.map((item) => {
     const isNew = (now - (item.createdAt || 0)) < sevenDaysMs;
     const unitLabel = item.unitId && item.unitId !== 'all' ? `<span class="short-unit-chip">${getUnitLabelShort(item.unitId)}</span>` : '';
+    const safeId = escapeHtml(item.id);
     return `
-      <div class="short-card" onclick="openShortPlayer('${item.id}')">
+      <div class="short-card" data-short-id="${safeId}">
         <div class="short-thumb-wrap">
-          <img class="short-thumb-img" src="${item.thumbDataUrl || ''}" alt="${escapeHtml(item.title)}" loading="lazy">
+          <img class="short-thumb-img" src="${getShortThumbSrc(item)}" alt="${escapeHtml(item.title)}" loading="lazy">
           ${isNew ? '<span class="short-new-pill">ใหม่</span>' : ''}
           <span class="short-dur-pill">${formatDurationMMSS(item.durationSec)}</span>
           <div class="short-hover-play">
@@ -3184,7 +4808,7 @@ function renderMainShortsShelf() {
         </div>
         <div class="short-meta-footer">
           <div class="short-title-text" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
-          <button class="short-menu-btn" onclick="openShortContextMenu(event, '${item.id}')" title="ตัวเลือกเพิ่มเติม">
+          <button type="button" class="short-menu-btn" data-short-menu-id="${safeId}" title="ตัวเลือกเพิ่มเติม">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
           </button>
         </div>
@@ -3208,6 +4832,20 @@ function renderMainShortsShelf() {
   }
 
   trackEl.innerHTML = html;
+  if (!trackEl.dataset.delegatedBound) {
+    trackEl.dataset.delegatedBound = "1";
+    trackEl.addEventListener("click", (ev) => {
+      const menuBtn = ev.target.closest(".short-menu-btn[data-short-menu-id]");
+      if (menuBtn) {
+        openShortContextMenu(ev, menuBtn.dataset.shortMenuId);
+        return;
+      }
+      const card = ev.target.closest(".short-card[data-short-id]");
+      if (card) {
+        openShortPlayer(card.dataset.shortId);
+      }
+    });
+  }
 }
 
 function scrollShortsTrack(direction) {
@@ -3228,6 +4866,13 @@ document.addEventListener("click", (e) => {
   if (openContextMenuEl && !openContextMenuEl.contains(e.target) && !e.target.closest(".short-menu-btn") && !e.target.closest("#btnShortsShelfMenu")) {
     closeShortContextMenu();
   }
+  const labBtn = e.target && e.target.closest ? e.target.closest(".btn-lab-claim[data-lab-id]") : null;
+  if (labBtn) {
+    const labId = labBtn.dataset.labId || "";
+    const xpAmount = Number(labBtn.dataset.labXp || 10);
+    const label = labBtn.dataset.labLabel || "ทดลองมินิเกม";
+    if (labId) claimLabXpOnce(labId, xpAmount, label);
+  }
 });
 
 function openShortContextMenu(ev, shortId) {
@@ -3240,22 +4885,23 @@ function openShortContextMenu(ev, shortId) {
   const menu = document.createElement("div");
   menu.className = "short-context-menu";
   const isTeacher = isShortTeacherAuthenticated();
+  const safeId = escapeHtml(shortId);
 
   let html = `
-    <button class="short-ctx-item" onclick="closeShortContextMenu(); openShortPlayer('${shortId}')">
+    <button type="button" class="short-ctx-item" data-ctx-action="play" data-short-id="${safeId}">
       ${getSymbolIcon('play', 15)} เปิดเล่นคลิปนี้
     </button>
-    <button class="short-ctx-item" onclick="closeShortContextMenu(); shareShortClip('${shortId}')">
+    <button type="button" class="short-ctx-item" data-ctx-action="share" data-short-id="${safeId}">
       ${getSymbolIcon('share2', 15)} แชร์ลิงก์คลิปนี้ (${item.shares || 0})
     </button>
   `;
 
   if (isTeacher) {
     html += `
-      <button class="short-ctx-item" onclick="closeShortContextMenu(); openShortEditModal('${shortId}')">
+      <button type="button" class="short-ctx-item" data-ctx-action="edit" data-short-id="${safeId}">
         ${getSymbolIcon('edit2', 15)} แก้ไขชื่อ / หมวดหน่วย
       </button>
-      <button class="short-ctx-item danger" onclick="closeShortContextMenu(); deleteShortClip('${shortId}')">
+      <button type="button" class="short-ctx-item danger" data-ctx-action="delete" data-short-id="${safeId}">
         ${getSymbolIcon('trash', 15)} ลบคลิปสั้นถาวร
       </button>
     `;
@@ -3269,10 +4915,22 @@ function openShortContextMenu(ev, shortId) {
   }
 
   menu.innerHTML = html;
+  menu.addEventListener("click", (clickEv) => {
+    const btn = clickEv.target.closest(".short-ctx-item[data-ctx-action]");
+    if (!btn) return;
+    const action = btn.dataset.ctxAction;
+    const targetShortId = btn.dataset.shortId;
+    closeShortContextMenu();
+    if (action === "play") openShortPlayer(targetShortId);
+    else if (action === "share") shareShortClip(targetShortId);
+    else if (action === "edit") openShortEditModal(targetShortId);
+    else if (action === "delete") deleteShortClip(targetShortId);
+  });
   document.body.appendChild(menu);
   openContextMenuEl = menu;
 
-  const rect = ev.currentTarget.getBoundingClientRect();
+  const anchorEl = (ev && ev.target && ev.target.closest && ev.target.closest(".short-menu-btn")) || (ev && ev.currentTarget);
+  const rect = anchorEl ? anchorEl.getBoundingClientRect() : { right: window.innerWidth - 16, top: 64, bottom: 64 };
   const menuRect = menu.getBoundingClientRect();
   let left = rect.right - menuRect.width;
   if (left < 12) left = 12;
@@ -3352,11 +5010,19 @@ async function handleShortEditSubmit(e) {
   const newUnit = document.getElementById("editShortUnit").value;
   if (!newTitle) return;
 
-  await DataService.Shorts.updateMeta(id, (item) => ({ ...item, title: newTitle, unitId: newUnit }));
-  notifyShortsUpdated();
-  await refreshShortsUI();
-  closeShortEditModal();
-  showToast("แก้ไขข้อมูลคลิปสั้นเรียบร้อยแล้ว", "success");
+  try {
+    await DataService.Shorts.updateMeta(
+      id,
+      (item) => ({ ...item, title: newTitle, unitId: newUnit }),
+      { title: newTitle, unitId: newUnit }
+    );
+    notifyShortsUpdated();
+    await refreshShortsUI();
+    closeShortEditModal();
+    showToast("แก้ไขข้อมูลคลิปสั้นเรียบร้อยแล้ว", "success");
+  } catch (err) {
+    showToast(`แก้ไขข้อมูลคลิปไม่สำเร็จ: ${err.message || err}`, "error");
+  }
 }
 
 async function deleteShortClip(shortId) {
@@ -3373,10 +5039,193 @@ async function deleteShortClip(shortId) {
   });
   if (!ok) return;
 
-  await DataService.Shorts.deleteShort(shortId);
-  notifyShortsUpdated();
-  await refreshShortsUI();
-  showToast("ลบคลิปสั้นเรียบร้อยแล้ว", "info");
+  try {
+    await DataService.Shorts.deleteShort(shortId, item);
+    notifyShortsUpdated();
+    await refreshShortsUI();
+    showToast("ลบคลิปสั้นเรียบร้อยแล้ว", "info");
+  } catch (err) {
+    showToast(`ลบคลิปสั้นไม่สำเร็จ: ${err.message || err}`, "error");
+  }
+}
+
+function getCurrentShortLikeKey() {
+  if (!currentUser || !currentUser.isLoggedIn) return "guest";
+  if (DataService.Cloud.isCloudActive() && currentUser.uid) return currentUser.uid;
+  return (currentUser.email || "guest").toLowerCase();
+}
+
+function syncOpenShortPlayerLiveCounters() {
+  const modal = document.getElementById("shortPlayerModal");
+  if (!modal || modal.classList.contains("hidden") || currentPlayingShortIdx < 0) return;
+  const list = activeShortsList.length ? activeShortsList : cachedShortsMeta;
+  const cur = list[currentPlayingShortIdx];
+  if (!cur) return;
+  const fresh = cachedShortsMeta.find(s => s.id === cur.id);
+  if (!fresh) return;
+  list[currentPlayingShortIdx] = fresh;
+
+  const metaEl = document.getElementById("playerShortMeta");
+  if (metaEl) {
+    metaEl.innerText = `โดย ${fresh.uploaderName || 'ครูผู้สอน'} · ${formatShortViewsThai(fresh.views)} · ${formatDurationMMSS(fresh.durationSec)}`;
+  }
+  const userKey = getCurrentShortLikeKey();
+  const userLikesArr = Array.isArray(currentUser.likedShorts) ? currentUser.likedShorts : [];
+  const isLiked = (Array.isArray(fresh.likedBy) && fresh.likedBy.includes(userKey))
+    || (currentUser.isLoggedIn && userLikesArr.includes(fresh.id));
+  const likeIconEl = document.getElementById("shortLikeIcon");
+  if (likeIconEl) likeIconEl.innerHTML = getSymbolIcon(isLiked ? 'heartFilled' : 'heart', 24);
+  document.getElementById("btnShortLike")?.classList.toggle("liked", isLiked);
+  const likeCountEl = document.getElementById("shortLikeCount");
+  if (likeCountEl) likeCountEl.innerText = (fresh.likes || 0).toLocaleString();
+
+  const cCountEl = document.getElementById("shortCommentCount");
+  const cTotal = DataService.Cloud.isCloudActive()
+    ? Math.max(Number(fresh.commentCount || 0), cloudRealtimeState.activeCommentsShortId === fresh.id ? cloudRealtimeState.activeShortComments.length : 0)
+    : (Array.isArray(fresh.comments) ? fresh.comments.length : 0);
+  if (cCountEl) cCountEl.innerText = cTotal.toLocaleString();
+
+  const sCountEl = document.getElementById("shortShareCount");
+  if (sCountEl) sCountEl.innerText = (fresh.shares || 0).toLocaleString();
+}
+
+let shortPlayerControlsBound = false;
+let shortNextPreloaderEl = null;
+
+function setShortBufferingUI(isLoading) {
+  const ind = document.getElementById("shortBufferingIndicator");
+  const playOverlay = document.getElementById("shortPlayStateOverlay");
+  if (ind) ind.classList.toggle("hidden", !isLoading);
+  if (isLoading && playOverlay) playOverlay.classList.add("hidden");
+}
+
+function preloadNextShortClip(list, currentIdx) {
+  if (shortNextPreloaderEl) {
+    releaseVideoElement(shortNextPreloaderEl);
+    shortNextPreloaderEl = null;
+  }
+  if (!Array.isArray(list) || currentIdx < 0 || currentIdx + 1 >= list.length) return;
+  const nextItem = list[currentIdx + 1];
+  const nextUrl = getShortVideoSrc(nextItem);
+  if (!nextUrl) return;
+  try {
+    const preloader = document.createElement("video");
+    preloader.muted = true;
+    preloader.playsInline = true;
+    preloader.preload = "auto";
+    preloader.src = nextUrl;
+    preloader.load();
+    shortNextPreloaderEl = preloader;
+  } catch (e) {}
+}
+
+function syncShortPlayOverlayAndMuteUI() {
+  const videoEl = document.getElementById("shortsVideoElement");
+  const playOverlay = document.getElementById("shortPlayStateOverlay");
+  const buffInd = document.getElementById("shortBufferingIndicator");
+  const muteIcon = document.getElementById("shortMuteIcon");
+  const isBuffering = Boolean(buffInd && !buffInd.classList.contains("hidden"));
+  if (videoEl && playOverlay) {
+    playOverlay.classList.toggle("hidden", !videoEl.paused || isBuffering);
+  }
+  if (videoEl && muteIcon) {
+    muteIcon.innerHTML = getSymbolIcon(videoEl.muted ? 'volumeX' : 'volume2', 17);
+  }
+}
+
+function toggleShortPlayPause() {
+  const videoEl = document.getElementById("shortsVideoElement");
+  if (!videoEl || !videoEl.src) return;
+  if (videoEl.paused) {
+    videoEl.play().catch(() => {
+      videoEl.muted = true;
+      videoEl.play().catch(() => {});
+      syncShortPlayOverlayAndMuteUI();
+    });
+  } else {
+    videoEl.pause();
+  }
+  syncShortPlayOverlayAndMuteUI();
+}
+
+function toggleShortMute() {
+  const videoEl = document.getElementById("shortsVideoElement");
+  if (!videoEl) return;
+  videoEl.muted = !videoEl.muted;
+  syncShortPlayOverlayAndMuteUI();
+}
+
+function bindShortPlayerInteractions() {
+  if (shortPlayerControlsBound) return;
+  shortPlayerControlsBound = true;
+
+  const videoEl = document.getElementById("shortsVideoElement");
+  const progressTrack = document.getElementById("shortProgressTrack");
+  const progressFill = document.getElementById("shortProgressFill");
+  const frameEl = document.getElementById("shortsPlayerFrame");
+
+  if (videoEl) {
+    videoEl.addEventListener("timeupdate", () => {
+      if (!progressFill || !isFinite(videoEl.duration) || videoEl.duration <= 0) return;
+      const pct = Math.min(100, Math.max(0, (videoEl.currentTime / videoEl.duration) * 100));
+      progressFill.style.width = `${pct}%`;
+    });
+    videoEl.addEventListener("loadstart", () => {
+      if (videoEl.getAttribute("src")) setShortBufferingUI(true);
+    });
+    videoEl.addEventListener("waiting", () => setShortBufferingUI(true));
+    videoEl.addEventListener("canplay", () => {
+      setShortBufferingUI(false);
+      syncShortPlayOverlayAndMuteUI();
+    });
+    videoEl.addEventListener("playing", () => {
+      setShortBufferingUI(false);
+      syncShortPlayOverlayAndMuteUI();
+    });
+    videoEl.addEventListener("error", () => setShortBufferingUI(false));
+    videoEl.addEventListener("play", syncShortPlayOverlayAndMuteUI);
+    videoEl.addEventListener("pause", syncShortPlayOverlayAndMuteUI);
+    videoEl.addEventListener("volumechange", syncShortPlayOverlayAndMuteUI);
+  }
+
+  if (progressTrack && videoEl) {
+    progressTrack.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (!isFinite(videoEl.duration) || videoEl.duration <= 0) return;
+      const rect = progressTrack.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+      videoEl.currentTime = ratio * videoEl.duration;
+      if (progressFill) progressFill.style.width = `${ratio * 100}%`;
+    });
+  }
+
+  if (frameEl) {
+    let swipeStartY = 0;
+    let swipeStartX = 0;
+    frameEl.addEventListener("touchstart", (ev) => {
+      if (!ev.touches || ev.touches.length !== 1) return;
+      const drawer = document.getElementById("shortCommentsDrawer");
+      if (drawer && !drawer.classList.contains("hidden")) return;
+      if (ev.target && ev.target.closest("button, input, form, .shorts-progress-track")) return;
+      swipeStartY = ev.touches[0].clientY;
+      swipeStartX = ev.touches[0].clientX;
+    }, { passive: true });
+
+    frameEl.addEventListener("touchend", (ev) => {
+      if (!swipeStartY || !ev.changedTouches || ev.changedTouches.length !== 1) return;
+      const drawer = document.getElementById("shortCommentsDrawer");
+      if (drawer && !drawer.classList.contains("hidden")) { swipeStartY = 0; return; }
+      const dy = ev.changedTouches[0].clientY - swipeStartY;
+      const dx = ev.changedTouches[0].clientX - swipeStartX;
+      swipeStartY = 0;
+      swipeStartX = 0;
+      if (Math.abs(dy) >= 56 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+        if (dy < 0) navigateShortPlayer(1);
+        else navigateShortPlayer(-1);
+      }
+    }, { passive: true });
+  }
 }
 
 async function openShortPlayer(shortId) {
@@ -3388,13 +5237,28 @@ async function openShortPlayer(shortId) {
   if (idx === -1) {
     list = cachedShortsMeta;
     idx = list.findIndex(s => s.id === shortId);
-    if (idx === -1) return;
-    activeShortsList = list;
   }
-
+  // Cold deep-link support: fetch single document directly from Firestore if not yet cached
+  if (idx === -1 && DataService.Cloud.isCloudActive()) {
+    const fetched = await DataService.Cloud.fetchShortById(shortId);
+    if (fetched) {
+      cachedShortsMeta = [fetched, ...cachedShortsMeta.filter(s => s.id !== fetched.id)];
+      list = cachedShortsMeta;
+      idx = 0;
+    }
+  }
+  if (idx === -1) return false;
+  if (!document.getElementById("shortAllModal")?.classList.contains("hidden")) {
+    closeAllShortsModal();
+  }
+  activeShortsList = list;
   currentPlayingShortIdx = idx;
+  bindShortPlayerInteractions();
+  document.body.classList.add("shorts-player-open");
   document.getElementById("shortPlayerModal").classList.remove("hidden");
+  syncBodyScrollLock();
   await loadShortIntoPlayer(list[idx]);
+  return true;
 }
 
 async function loadShortIntoPlayer(item) {
@@ -3406,17 +5270,22 @@ async function loadShortIntoPlayer(item) {
   }
 
   let srcUrl = null;
-  try {
-    const blob = await DataService.Shorts.getVideoBlob(item.id);
-    if (blob) {
-      currentPlayingBlobUrl = URL.createObjectURL(blob);
-      srcUrl = currentPlayingBlobUrl;
-    } else if (isSafeCloudVideoUrl(item.cloudUrl)) {
-      srcUrl = item.cloudUrl.trim();
-    }
-  } catch (err) {
-    if (isSafeCloudVideoUrl(item.cloudUrl)) {
-      srcUrl = item.cloudUrl.trim();
+  if (DataService.Cloud.isCloudActive()) {
+    const cloudSrc = getShortVideoSrc(item);
+    if (cloudSrc) srcUrl = cloudSrc;
+  } else {
+    try {
+      const blob = await DataService.Shorts.getVideoBlob(item.id);
+      if (blob) {
+        currentPlayingBlobUrl = URL.createObjectURL(blob);
+        srcUrl = currentPlayingBlobUrl;
+      } else {
+        const cloudSrc = getShortVideoSrc(item);
+        if (cloudSrc) srcUrl = cloudSrc;
+      }
+    } catch (err) {
+      const cloudSrc = getShortVideoSrc(item);
+      if (cloudSrc) srcUrl = cloudSrc;
     }
   }
 
@@ -3427,23 +5296,54 @@ async function loadShortIntoPlayer(item) {
   }
 
   videoEl.onerror = () => {
+    setShortBufferingUI(false);
     showToast("ไม่สามารถโหลดวิดีโอจาก Cloud หรือคลังจัดเก็บได้ในขณะนี้", "warning");
   };
+  const progFill = document.getElementById("shortProgressFill");
+  if (progFill) progFill.style.width = "0%";
+  const playOverlay = document.getElementById("shortPlayStateOverlay");
+  if (playOverlay) playOverlay.classList.add("hidden");
+
+  // Show poster immediately to avoid black flash while buffering, then start playback
+  videoEl.poster = getShortThumbSrc(item) || "";
+  setShortBufferingUI(true);
+
   videoEl.src = srcUrl;
   videoEl.load();
-  videoEl.play().catch(() => {});
+  videoEl.play().catch(() => {
+    videoEl.muted = true;
+    videoEl.play().catch(() => {
+      setShortBufferingUI(false);
+      syncShortPlayOverlayAndMuteUI();
+    });
+    syncShortPlayOverlayAndMuteUI();
+  });
+  syncShortPlayOverlayAndMuteUI();
 
   // Track daily quest watch Short (max once per shortId per day)
   trackDailyQuestProgress('watchShort', item.id);
 
-  // Increment view count
-  const updated = await DataService.Shorts.updateMeta(item.id, (cur) => ({
-    ...cur,
-    views: (cur.views || 0) + 1
-  }));
-  const latestItem = updated || item;
-  notifyShortsUpdated();
-  refreshShortsUI();
+  // Increment view count (atomic FieldValue.increment in Cloud mode)
+  let latestItem = item;
+  if (DataService.Cloud.isCloudActive()) {
+    DataService.Cloud.incrementShortCounter(item.id, 'views');
+    latestItem = { ...item, views: Number(item.views || 0) + 1 };
+    DataService.Cloud.subscribeShortComments(item.id, () => {
+      const curList = activeShortsList.length ? activeShortsList : cachedShortsMeta;
+      const activeItem = curList[currentPlayingShortIdx];
+      if (activeItem && activeItem.id === item.id) {
+        renderShortCommentsDrawer(activeItem);
+      }
+    });
+  } else {
+    const updated = await DataService.Shorts.updateMeta(item.id, (cur) => ({
+      ...cur,
+      views: (cur.views || 0) + 1
+    }));
+    latestItem = updated || item;
+    notifyShortsUpdated();
+    refreshShortsUI();
+  }
 
   // Update Player UI
   document.getElementById("playerQualityBadge").innerText = `${latestItem.width}×${latestItem.height} (${latestItem.qualityLabel || '480p'})`;
@@ -3451,27 +5351,31 @@ async function loadShortIntoPlayer(item) {
   document.getElementById("playerShortTitle").innerText = latestItem.title;
   document.getElementById("playerShortMeta").innerText = `โดย ${latestItem.uploaderName || 'ครูผู้สอน'} · ${formatShortViewsThai(latestItem.views)} · ${formatDurationMMSS(latestItem.durationSec)}`;
 
-  const userKey = currentUser.isLoggedIn ? currentUser.email.toLowerCase() : "guest";
+  const userKey = getCurrentShortLikeKey();
   const userLikesArr = Array.isArray(currentUser.likedShorts) ? currentUser.likedShorts : [];
   const isLiked = (Array.isArray(latestItem.likedBy) && latestItem.likedBy.includes(userKey))
     || (currentUser.isLoggedIn && userLikesArr.includes(latestItem.id));
   const likeIconEl = document.getElementById("shortLikeIcon");
-  if (likeIconEl) likeIconEl.innerHTML = getSymbolIcon(isLiked ? 'heartFilled' : 'heart', 20);
+  if (likeIconEl) likeIconEl.innerHTML = getSymbolIcon(isLiked ? 'heartFilled' : 'heart', 24);
   document.getElementById("btnShortLike").classList.toggle("liked", isLiked);
   document.getElementById("shortLikeCount").innerText = (latestItem.likes || 0).toLocaleString();
 
-  const commentsArr = Array.isArray(latestItem.comments) ? latestItem.comments : [];
+  const commentsCount = DataService.Cloud.isCloudActive()
+    ? Number(latestItem.commentCount || 0)
+    : (Array.isArray(latestItem.comments) ? latestItem.comments.length : 0);
   const cCountEl = document.getElementById("shortCommentCount");
-  if (cCountEl) cCountEl.innerText = commentsArr.length.toLocaleString();
+  if (cCountEl) cCountEl.innerText = commentsCount.toLocaleString();
   const sCountEl = document.getElementById("shortShareCount");
   if (sCountEl) sCountEl.innerText = (latestItem.shares || 0).toLocaleString();
 
-  // Update comments drawer content if open (or reset state cleanly)
   renderShortCommentsDrawer(latestItem);
 
   const list = activeShortsList.length ? activeShortsList : cachedShortsMeta;
   document.getElementById("btnShortPrev").disabled = (currentPlayingShortIdx <= 0);
   document.getElementById("btnShortNext").disabled = (currentPlayingShortIdx >= list.length - 1);
+
+  // Preload next clip using a single reusable video element for smooth TikTok-style swiping
+  preloadNextShortClip(list, currentPlayingShortIdx);
 
   const delBtn = document.getElementById("btnPlayerTeacherDelete");
   delBtn.classList.toggle("hidden", !isShortTeacherAuthenticated());
@@ -3489,7 +5393,43 @@ async function toggleCurrentShortLike() {
   const list = activeShortsList.length ? activeShortsList : cachedShortsMeta;
   const item = list[currentPlayingShortIdx];
   if (!item) return;
-  const userKey = currentUser.isLoggedIn ? currentUser.email.toLowerCase() : "guest";
+
+  if (DataService.Cloud.isCloudActive()) {
+    if (!currentUser || !currentUser.isLoggedIn || !currentUser.uid) {
+      showToast("กรุณาเข้าสู่ระบบก่อนกดถูกใจคลิปสั้น", "warning");
+      openLoginModal();
+      return;
+    }
+    try {
+      const res = await DataService.Cloud.toggleShortLikeTransaction(item.id, currentUser.uid);
+      if (!res) return;
+      const isLiked = res.isLiked;
+      if (currentUser.role === 'student') {
+        normalizeUserRecord(currentUser);
+        const idx = currentUser.likedShorts.indexOf(item.id);
+        if (isLiked && idx === -1) {
+          currentUser.likedShorts.push(item.id);
+          recordUserActivity("like_short", currentUser.currentUnit || 1, `กดถูกใจคลิป Shorts: "${res.title}"`);
+          trackDailyQuestProgress('shortSocial');
+        } else if (!isLiked && idx !== -1) {
+          currentUser.likedShorts.splice(idx, 1);
+        }
+        checkAndUnlockBadges(false);
+        evaluateTeacherQuests(false);
+        saveCurrentProgress();
+      }
+      const likeIconEl = document.getElementById("shortLikeIcon");
+      if (likeIconEl) likeIconEl.innerHTML = getSymbolIcon(isLiked ? 'heartFilled' : 'heart', 24);
+      document.getElementById("btnShortLike").classList.toggle("liked", isLiked);
+      document.getElementById("shortLikeCount").innerText = (res.likes || 0).toLocaleString();
+      playSfx('pop');
+    } catch (err) {
+      showToast(`ไม่สามารถบันทึกการถูกใจได้: ${err.message || err}`, "error");
+    }
+    return;
+  }
+
+  const userKey = getCurrentShortLikeKey();
   const updated = await DataService.Shorts.updateMeta(item.id, (cur) => {
     const likedBy = Array.isArray(cur.likedBy) ? [...cur.likedBy] : [];
     const pos = likedBy.indexOf(userKey);
@@ -3517,7 +5457,7 @@ async function toggleCurrentShortLike() {
       }
     }
     const likeIconEl = document.getElementById("shortLikeIcon");
-    if (likeIconEl) likeIconEl.innerHTML = getSymbolIcon(isLiked ? 'heartFilled' : 'heart', 20);
+    if (likeIconEl) likeIconEl.innerHTML = getSymbolIcon(isLiked ? 'heartFilled' : 'heart', 24);
     document.getElementById("btnShortLike").classList.toggle("liked", isLiked);
     document.getElementById("shortLikeCount").innerText = updated.likes.toLocaleString();
     playSfx('pop');
@@ -3544,20 +5484,30 @@ function renderShortCommentsDrawer(item) {
   const sideCount = document.getElementById("shortCommentCount");
   if (!listEl || !item) return;
 
-  const comments = Array.isArray(item.comments) ? item.comments : [];
-  if (headCount) headCount.innerText = comments.length;
-  if (sideCount) sideCount.innerText = comments.length.toLocaleString();
+  const isCloud = DataService.Cloud.isCloudActive();
+  const comments = isCloud
+    ? (cloudRealtimeState.activeCommentsShortId === item.id ? cloudRealtimeState.activeShortComments : [])
+    : (Array.isArray(item.comments) ? item.comments : []);
+  const displayCount = isCloud
+    ? Math.max(comments.length, Number(item.commentCount || 0))
+    : comments.length;
+
+  if (headCount) headCount.innerText = displayCount;
+  if (sideCount) sideCount.innerText = displayCount.toLocaleString();
 
   if (comments.length === 0) {
     listEl.innerHTML = `<div style="text-align:center; padding:28px 12px; color:#A1A1AA; font-size:0.84rem;">ยังไม่มีความคิดเห็น — พิมพ์ข้อความแรกเพื่อแลกเปลี่ยนความรู้ได้เลย</div>`;
     return;
   }
 
+  const myUid = (currentUser && currentUser.isLoggedIn && currentUser.uid) ? currentUser.uid : "";
   const myEmail = (currentUser && currentUser.isLoggedIn) ? currentUser.email.toLowerCase() : "";
   const isTeacherUser = isShortTeacherAuthenticated();
 
   listEl.innerHTML = [...comments].reverse().map(c => {
-    const canDelete = isTeacherUser || (myEmail && c.authorEmail && c.authorEmail.toLowerCase() === myEmail);
+    const canDelete = isTeacherUser
+      || (myUid && c.authorUid && c.authorUid === myUid)
+      || (myEmail && c.authorEmail && c.authorEmail.toLowerCase() === myEmail);
     const timeStr = new Date(c.createdAt || Date.now()).toLocaleString('th-TH', {
       day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'
     });
@@ -3572,12 +5522,22 @@ function renderShortCommentsDrawer(item) {
             ${teacherTag}
             <span style="font-size:0.7rem; color:#A1A1AA; margin-left:6px;">${escapeHTML(timeStr)}</span>
           </div>
-          ${canDelete ? `<button type="button" onclick="deleteShortComment('${escapeHTML(item.id)}', '${escapeHTML(c.id)}')" title="ลบความคิดเห็น" style="background:transparent; border:none; color:#FCA5A5; cursor:pointer; padding:2px;">${getSymbolIcon('trash', 14)}</button>` : ''}
+          ${canDelete ? `<button type="button" data-del-short-id="${escapeHTML(item.id)}" data-del-comment-id="${escapeHTML(c.id)}" title="ลบความคิดเห็น" style="background:transparent; border:none; color:#FCA5A5; cursor:pointer; padding:2px;">${getSymbolIcon('trash', 14)}</button>` : ''}
         </div>
         <div style="margin-top:5px; color:#E4E4E7; line-height:1.45; word-break:break-word;">${escapeHTML(c.text)}</div>
       </div>
     `;
   }).join("");
+
+  if (!listEl.dataset.delegatedBound) {
+    listEl.dataset.delegatedBound = "1";
+    listEl.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-del-short-id][data-del-comment-id]");
+      if (btn) {
+        deleteShortComment(btn.dataset.delShortId, btn.dataset.delCommentId);
+      }
+    });
+  }
 }
 
 async function handleShortCommentSubmit(e) {
@@ -3589,6 +5549,37 @@ async function handleShortCommentSubmit(e) {
   const list = activeShortsList.length ? activeShortsList : cachedShortsMeta;
   const item = list[currentPlayingShortIdx];
   if (!item) return;
+
+  if (DataService.Cloud.isCloudActive()) {
+    if (!currentUser || !currentUser.isLoggedIn || !currentUser.uid) {
+      showToast("กรุณาเข้าสู่ระบบก่อนแสดงความคิดเห็น", "warning");
+      openLoginModal();
+      return;
+    }
+    try {
+      await DataService.Cloud.addShortCommentToCloud(item.id, {
+        authorUid: currentUser.uid,
+        authorName: currentUser.name || "ผู้เรียน",
+        authorRole: currentUser.role || "student",
+        text
+      });
+      if (inp) inp.value = "";
+      if (currentUser.role === 'student') {
+        normalizeUserRecord(currentUser);
+        currentUser.commentedShortsCount = (currentUser.commentedShortsCount || 0) + 1;
+        recordUserActivity("comment_short", currentUser.currentUnit || 1, `แสดงความคิดเห็นในคลิป Shorts: "${item.title}"`);
+        trackDailyQuestProgress('shortSocial');
+        checkAndUnlockBadges(false);
+        evaluateTeacherQuests(false);
+        saveCurrentProgress();
+      }
+      playSfx('pop');
+      showToast("ส่งความคิดเห็นเรียบร้อยแล้ว", "success");
+    } catch (err) {
+      showToast(`ส่งความคิดเห็นไม่สำเร็จ: ${err.message || err}`, "error");
+    }
+    return;
+  }
 
   const authorName = (currentUser && currentUser.isLoggedIn) ? currentUser.name : "ผู้เยี่ยมชม";
   const authorEmail = (currentUser && currentUser.isLoggedIn) ? currentUser.email.toLowerCase() : "guest";
@@ -3637,6 +5628,16 @@ async function deleteShortComment(shortId, commentId) {
     danger: true
   });
   if (!ok) return;
+
+  if (DataService.Cloud.isCloudActive()) {
+    try {
+      await DataService.Cloud.deleteShortCommentFromCloud(shortId, commentId);
+      showToast("ลบความคิดเห็นเรียบร้อยแล้ว", "info");
+    } catch (err) {
+      showToast(`ลบความคิดเห็นไม่สำเร็จ: ${err.message || err}`, "error");
+    }
+    return;
+  }
 
   const updated = await DataService.Shorts.updateMeta(shortId, (cur) => {
     const comments = (Array.isArray(cur.comments) ? cur.comments : []).filter(c => c.id !== commentId);
@@ -3695,17 +5696,28 @@ async function recordShortShareMetric(shortId, detailLabel = "") {
   const item = cachedShortsMeta.find(s => s.id === shortId);
   if (!item) return;
 
-  const updated = await DataService.Shorts.updateMeta(shortId, (cur) => ({
-    ...cur,
-    shares: (Number(cur.shares || 0)) + 1
-  }));
-  if (updated) {
+  if (DataService.Cloud.isCloudActive()) {
+    DataService.Cloud.incrementShortCounter(shortId, 'shares');
     const sCountEl = document.getElementById("shortShareCount");
     if (sCountEl && currentPlayingShortIdx >= 0) {
       const list = activeShortsList.length ? activeShortsList : cachedShortsMeta;
       if (list[currentPlayingShortIdx] && list[currentPlayingShortIdx].id === shortId) {
-        list[currentPlayingShortIdx] = updated;
-        sCountEl.innerText = (updated.shares || 0).toLocaleString();
+        sCountEl.innerText = (Number(item.shares || 0) + 1).toLocaleString();
+      }
+    }
+  } else {
+    const updated = await DataService.Shorts.updateMeta(shortId, (cur) => ({
+      ...cur,
+      shares: (Number(cur.shares || 0)) + 1
+    }));
+    if (updated) {
+      const sCountEl = document.getElementById("shortShareCount");
+      if (sCountEl && currentPlayingShortIdx >= 0) {
+        const list = activeShortsList.length ? activeShortsList : cachedShortsMeta;
+        if (list[currentPlayingShortIdx] && list[currentPlayingShortIdx].id === shortId) {
+          list[currentPlayingShortIdx] = updated;
+          sCountEl.innerText = (updated.shares || 0).toLocaleString();
+        }
       }
     }
   }
@@ -3719,8 +5731,10 @@ async function recordShortShareMetric(shortId, detailLabel = "") {
     evaluateTeacherQuests(false);
     saveCurrentProgress();
   }
-  notifyShortsUpdated();
-  refreshShortsUI();
+  if (!DataService.Cloud.isCloudActive()) {
+    notifyShortsUpdated();
+    refreshShortsUI();
+  }
   playSfx('pop');
 }
 
@@ -3730,10 +5744,11 @@ function openShortShareModal(shortId) {
   activeShareShortId = shortId;
   selectedShareRecipientKeys = new Set();
 
+  const thumbSrc = getShortThumbSrc(item);
   const thumbWrap = document.getElementById("sharePreviewThumbWrap");
   if (thumbWrap) {
-    thumbWrap.innerHTML = item.thumbDataUrl
-      ? `<img src="${item.thumbDataUrl}" alt="${escapeHtml(item.title)}" style="width:100%; height:100%; object-fit:cover; border-radius:8px; display:block;">`
+    thumbWrap.innerHTML = thumbSrc
+      ? `<img src="${thumbSrc}" alt="${escapeHtml(item.title)}" style="width:100%; height:100%; object-fit:cover; border-radius:8px; display:block;">`
       : getSymbolIcon('film', 20);
   }
   const titleEl = document.getElementById("sharePreviewTitle");
@@ -3743,7 +5758,7 @@ function openShortShareModal(shortId) {
   const noteInp = document.getElementById("shareRecipientNote");
 
   if (titleEl) titleEl.innerText = item.title || "คลิปความรู้ภาษา C";
-  if (metaEl) metaEl.innerText = `โดย ${item.authorName || 'ครูผู้สอน'} · ${formatDurationMMSS(item.durationSec)} · ${getUnitLabelShort(item.unitId)}`;
+  if (metaEl) metaEl.innerText = `โดย ${item.uploaderName || item.authorName || 'ครูผู้สอน'} · ${formatDurationMMSS(item.durationSec)} · ${getUnitLabelShort(item.unitId)}`;
   if (urlInp) urlInp.value = getShortShareUrl(shortId);
   if (searchInp) searchInp.value = "";
   if (noteInp) noteInp.value = "";
@@ -3751,6 +5766,14 @@ function openShortShareModal(shortId) {
   renderShareRecipientsList();
   updateShareRecipientsActionBar();
   document.getElementById("shortShareModal").classList.remove("hidden");
+
+  if (DataService.Cloud.isCloudActive() && currentUser && currentUser.isLoggedIn) {
+    DataService.Cloud.fetchShareDirectory().then(() => {
+      if (activeShareShortId === shortId) {
+        renderShareRecipientsList();
+      }
+    });
+  }
 }
 
 function closeShortShareModal() {
@@ -3760,6 +5783,11 @@ function closeShortShareModal() {
 }
 
 function getShareRecipientCandidates() {
+  if (DataService.Cloud.isCloudActive()) {
+    const myUid = (currentUser && currentUser.isLoggedIn) ? (currentUser.uid || "") : "";
+    return (cloudRealtimeState.shareDirectory || []).filter(rec => rec && rec.uid && rec.uid !== myUid);
+  }
+
   const list = [];
   const selfEmail = (currentUser && currentUser.isLoggedIn && currentUser.role !== 'teacher')
     ? (currentUser.email || '').toLowerCase()
@@ -3797,19 +5825,22 @@ function renderShareRecipientsList() {
   if (!container) return;
   const query = (document.getElementById("shareRecipientSearch")?.value || "").trim().toLowerCase();
   const candidates = getShareRecipientCandidates().filter(c =>
-    !query || (c.name || "").toLowerCase().includes(query) || (c.key || "").toLowerCase().includes(query)
+    !query || (c.name || "").toLowerCase().includes(query) || (c.email || c.key || "").toLowerCase().includes(query)
   );
 
   if (candidates.length === 0) {
-    container.innerHTML = `<div style="font-size:0.8rem; color:#64748B; padding:10px 4px;">ไม่พบรายชื่อผู้รับในระบบ</div>`;
+    const msg = (DataService.Cloud.isCloudActive() && (!currentUser || !currentUser.isLoggedIn))
+      ? "เข้าสู่ระบบเพื่อดูรายชื่อเพื่อนและครูผู้สอนในห้องเรียน Cloud"
+      : "ไม่พบรายชื่อผู้รับในระบบ";
+    container.innerHTML = `<div style="font-size:0.8rem; color:#64748B; padding:10px 4px;">${msg}</div>`;
     return;
   }
 
   container.innerHTML = candidates.map(c => {
     const isSel = selectedShareRecipientKeys.has(c.key);
-    const avatarHtml = buildAvatarHtml(c, 42, 15);
+    const avatarHtml = buildAvatarHtml(c, 42, '15px');
     return `
-      <button type="button" class="share-recipient-chip ${isSel ? 'selected' : ''}" onclick="toggleShareRecipient('${escapeHtml(c.key)}')">
+      <button type="button" class="share-recipient-chip ${isSel ? 'selected' : ''}" data-recipient-key="${escapeHtml(c.key)}">
         <span class="share-recipient-avatar-wrap">
           ${avatarHtml}
           <span class="share-recipient-check">${getSymbolIcon('check', 11)}</span>
@@ -3818,6 +5849,16 @@ function renderShareRecipientsList() {
       </button>
     `;
   }).join("");
+
+  if (!container.dataset.delegatedBound) {
+    container.dataset.delegatedBound = "1";
+    container.addEventListener("click", (ev) => {
+      const chip = ev.target.closest(".share-recipient-chip[data-recipient-key]");
+      if (chip) {
+        toggleShareRecipient(chip.dataset.recipientKey);
+      }
+    });
+  }
 }
 
 function toggleShareRecipient(key) {
@@ -3846,6 +5887,35 @@ async function sendShortToSelectedRecipients() {
   const note = (document.getElementById("shareRecipientNote")?.value || "").trim();
   const senderName = (currentUser && currentUser.isLoggedIn) ? currentUser.name : "เพื่อนร่วมเรียน";
   const senderEmail = (currentUser && currentUser.isLoggedIn) ? currentUser.email : "guest@example.com";
+
+  if (DataService.Cloud.isCloudActive()) {
+    if (!currentUser || !currentUser.isLoggedIn || !currentUser.uid) {
+      showToast("กรุณาเข้าสู่ระบบก่อนส่งคลิปให้เพื่อนหรือครู", "warning");
+      openLoginModal();
+      return;
+    }
+    const candidates = getShareRecipientCandidates();
+    const recipients = candidates.filter(c => selectedShareRecipientKeys.has(c.key));
+    if (recipients.length === 0) return;
+    try {
+      const sentCount = await DataService.Cloud.sendSharedInboxBatch(recipients, {
+        shortId: item.id,
+        title: item.title,
+        unitId: item.unitId || "all",
+        thumbUrl: getShortThumbSrc(item),
+        durationSec: item.durationSec || 0,
+        fromUid: currentUser.uid,
+        fromName: senderName,
+        note
+      });
+      await recordShortShareMetric(item.id, `ส่งคลิป "${item.title}" ให้ผู้รับ ${sentCount} คน`);
+      showToast(`ส่งคลิป "${item.title}" เข้ากล่องข้อความ Cloud ของผู้รับ ${sentCount} คนเรียบร้อยแล้ว!`, "success");
+      closeShortShareModal();
+    } catch (err) {
+      showToast(`ส่งคลิปไม่สำเร็จ: ${err.message || err}`, "error");
+    }
+    return;
+  }
 
   const payload = {
     shortId: item.id,
@@ -3888,13 +5958,49 @@ async function sendShortToSelectedRecipients() {
 
 async function getShortVideoShareFile(shortId) {
   const item = cachedShortsMeta.find(s => s.id === shortId);
+  const baseTitle = ((item && item.title) || "HelloCode-Short").replace(/[\\/:*?\x22<>|]/g, "_").trim() || "HelloCode-Short";
+
+  // Cloud Mode: fetch actual Blob from Cloudinary/Cloud URL (respects f_mp4 transformation)
+  if (DataService.Cloud.isCloudActive()) {
+    const videoUrl = getShortVideoSrc(item);
+    if (!videoUrl) return null;
+    const isForcedMp4 = /\/video\/upload\/[^/]*\bf_mp4\b/i.test(videoUrl);
+    try {
+      const resp = await fetch(videoUrl, { mode: "cors" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const rawBlob = await resp.blob();
+      const rawMime = (rawBlob.type || (item && item.mimeType) || "video/mp4").toLowerCase();
+      let ext = "mp4";
+      let resolvedMime = "video/mp4";
+      if (!isForcedMp4) {
+        if (rawMime.includes("webm")) {
+          ext = "webm";
+          resolvedMime = "video/webm";
+        } else if (rawMime.includes("quicktime")) {
+          ext = "mov";
+          resolvedMime = "video/quicktime";
+        } else if (rawMime.startsWith("video/")) {
+          resolvedMime = rawMime;
+        }
+      }
+      const blob = (rawBlob.type && rawBlob.type.toLowerCase() === resolvedMime)
+        ? rawBlob
+        : new Blob([rawBlob], { type: resolvedMime });
+      const filename = `${baseTitle}.${ext}`;
+      const file = new File([blob], filename, { type: resolvedMime });
+      return { blob, file, filename, item, videoUrl };
+    } catch (err) {
+      const ext = (!isForcedMp4 && ((item && item.mimeType) || "").toLowerCase().includes("webm")) ? "webm" : "mp4";
+      return { fallbackUrlOnly: true, videoUrl, filename: `${baseTitle}.${ext}`, item };
+    }
+  }
+
   const blob = await DataService.Shorts.getVideoBlob(shortId);
   if (!blob) return null;
   const mime = (blob.type || "video/mp4").toLowerCase();
   let ext = "mp4";
   if (mime.includes("webm")) ext = "webm";
   else if (mime.includes("quicktime")) ext = "mov";
-  const baseTitle = ((item && item.title) || "HelloCode-Short").replace(/[\\/:*?\x22<>|]/g, "_").trim() || "HelloCode-Short";
   const filename = `${baseTitle}.${ext}`;
   const file = new File([blob], filename, { type: blob.type || "video/mp4" });
   return { blob, file, filename, item };
@@ -3927,7 +6033,7 @@ async function shareShortNativeFile() {
 
   if (navigator.share) {
     try {
-      if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [data.file] })) {
+      if (data.file && typeof navigator.canShare === 'function' && navigator.canShare({ files: [data.file] })) {
         await navigator.share({ title, text, files: [data.file] });
         await recordShortShareMetric(activeShareShortId, `แชร์ไฟล์วิดีโอ "${title}"`);
         showToast("แชร์ไฟล์วิดีโอผ่านระบบเรียบร้อยแล้ว!", "success");
@@ -3944,10 +6050,16 @@ async function shareShortNativeFile() {
     }
   }
 
-  triggerBlobDownload(data.blob, data.filename);
-  await copyTextToClipboard(shareUrl);
-  await recordShortShareMetric(activeShareShortId, `ส่งออกไฟล์วิดีโอ "${data.filename}"`);
-  showToast(`บันทึกไฟล์วิดีโอ "${data.filename}" พร้อมคัดลอกลิงก์แล้ว สามารถแนบส่งต่อในแอปอื่นได้ทันที`, "success");
+  if (data.blob) {
+    triggerBlobDownload(data.blob, data.filename);
+    await copyTextToClipboard(shareUrl);
+    await recordShortShareMetric(activeShareShortId, `ส่งออกไฟล์วิดีโอ "${data.filename}"`);
+    showToast(`บันทึกไฟล์วิดีโอ "${data.filename}" พร้อมคัดลอกลิงก์แล้ว สามารถแนบส่งต่อในแอปอื่นได้ทันที`, "success");
+  } else {
+    await copyTextToClipboard(shareUrl);
+    await recordShortShareMetric(activeShareShortId, `คัดลอกลิงก์แชร์คลิป "${title}"`);
+    showToast("คัดลอกลิงก์แชร์คลิปแล้ว (ตั้งค่า cors.json บน Cloud Storage เพื่อเปิดการแชร์ไฟล์ตรง)", "info");
+  }
 }
 
 async function downloadShortVideoFile() {
@@ -3957,9 +6069,15 @@ async function downloadShortVideoFile() {
     showToast("ไม่พบไฟล์วิดีโอในคลังจัดเก็บ", "error");
     return;
   }
-  triggerBlobDownload(data.blob, data.filename);
-  await recordShortShareMetric(activeShareShortId, `ดาวน์โหลดไฟล์วิดีโอ "${data.filename}"`);
-  showToast(`ดาวน์โหลดวิดีโอ "${data.filename}" เรียบร้อยแล้ว`, "success");
+  if (data.blob) {
+    triggerBlobDownload(data.blob, data.filename);
+    await recordShortShareMetric(activeShareShortId, `ดาวน์โหลดไฟล์วิดีโอ "${data.filename}"`);
+    showToast(`ดาวน์โหลดวิดีโอ "${data.filename}" เรียบร้อยแล้ว`, "success");
+  } else if (data.videoUrl) {
+    window.open(data.videoUrl, "_blank", "noopener,noreferrer");
+    await recordShortShareMetric(activeShareShortId, `เปิดไฟล์วิดีโอ "${data.filename}"`);
+    showToast("เปิดไฟล์วิดีโอในแท็บใหม่เพื่อบันทึก (แนะนำให้ตั้งค่า cors.json บน Storage Bucket เพื่อดาวน์โหลดตรง)", "info");
+  }
 }
 
 async function shareShortToExternalApp(appId) {
@@ -4021,15 +6139,29 @@ async function deleteShortFromPlayer() {
 function closeShortPlayer() {
   const videoEl = document.getElementById("shortsVideoElement");
   if (videoEl) {
+    videoEl.onerror = null;
+    videoEl.poster = "";
     releaseVideoElement(videoEl);
+  }
+  if (shortNextPreloaderEl) {
+    releaseVideoElement(shortNextPreloaderEl);
+    shortNextPreloaderEl = null;
   }
   if (currentPlayingBlobUrl) {
     URL.revokeObjectURL(currentPlayingBlobUrl);
     currentPlayingBlobUrl = null;
   }
+  DataService.Cloud.unsubscribeShortComments();
   toggleShortCommentsDrawer(false);
+  setShortBufferingUI(false);
+  const progFill = document.getElementById("shortProgressFill");
+  if (progFill) progFill.style.width = "0%";
+  const playOverlay = document.getElementById("shortPlayStateOverlay");
+  if (playOverlay) playOverlay.classList.add("hidden");
   currentPlayingShortIdx = -1;
+  document.body.classList.remove("shorts-player-open");
   document.getElementById("shortPlayerModal").classList.add("hidden");
+  syncBodyScrollLock();
 }
 
 document.addEventListener("keydown", (e) => {
@@ -4046,10 +6178,33 @@ function openAllShortsModal() {
   allShortsLimit = SHORTS_PAGE_SIZE;
   renderAllShortsGrid();
   document.getElementById("shortAllModal").classList.remove("hidden");
+  syncBodyScrollLock();
+}
+
+function openMobileShortsHub() {
+  stopTopicAudio();
+  if (Array.isArray(cachedShortsMeta) && cachedShortsMeta.length > 0) {
+    openShortPlayer(cachedShortsMeta[0].id);
+    return;
+  }
+  if (isShortTeacherAuthenticated()) {
+    openShortUploadModal();
+    showToast("ยังไม่มีคลิปสั้น — เริ่มอัปโหลดคลิปแรกได้เลย", "info");
+    return;
+  }
+  switchNav('learn');
+  setTimeout(() => {
+    const shelf = document.getElementById("shortsMainSection");
+    if (shelf && typeof shelf.scrollIntoView === "function") {
+      shelf.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, 60);
+  showToast("ยังไม่มีคลิปสั้นในระบบในขณะนี้", "info");
 }
 
 function closeAllShortsModal() {
   document.getElementById("shortAllModal").classList.add("hidden");
+  syncBodyScrollLock();
 }
 
 function resetAllShortsPaginationAndRender() {
@@ -4083,19 +6238,40 @@ function renderAllShortsGrid() {
   }
 
   const visible = list.slice(0, allShortsLimit);
-  grid.innerHTML = visible.map((item) => `
-    <div class="short-card" style="width:100%;" onclick="closeAllShortsModal(); openShortPlayer('${item.id}')">
-      <div class="short-thumb-wrap">
-        <img class="short-thumb-img" src="${item.thumbDataUrl || ''}" alt="${escapeHtml(item.title)}" loading="lazy">
-        <span class="short-dur-pill">${formatDurationMMSS(item.durationSec)}</span>
+  grid.innerHTML = visible.map((item) => {
+    const safeId = escapeHtml(item.id);
+    return `
+      <div class="short-card" style="width:100%;" data-short-id="${safeId}">
+        <div class="short-thumb-wrap">
+          <img class="short-thumb-img" src="${getShortThumbSrc(item)}" alt="${escapeHtml(item.title)}" loading="lazy">
+          <span class="short-dur-pill">${formatDurationMMSS(item.durationSec)}</span>
+        </div>
+        <div class="short-meta-footer">
+          <div class="short-title-text">${escapeHtml(item.title)}</div>
+          <button type="button" class="short-menu-btn" data-short-menu-id="${safeId}" title="ตัวเลือกเพิ่มเติม">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
+          </button>
+        </div>
+        <div class="short-views-row">${formatShortViewsThai(item.views)}</div>
       </div>
-      <div class="short-meta-footer">
-        <div class="short-title-text">${escapeHtml(item.title)}</div>
-        <button class="short-menu-btn" onclick="openShortContextMenu(event, '${item.id}')">⋮</button>
-      </div>
-      <div class="short-views-row">${formatShortViewsThai(item.views)}</div>
-    </div>
-  `).join("");
+    `;
+  }).join("");
+
+  if (!grid.dataset.delegatedBound) {
+    grid.dataset.delegatedBound = "1";
+    grid.addEventListener("click", (ev) => {
+      const menuBtn = ev.target.closest(".short-menu-btn[data-short-menu-id]");
+      if (menuBtn) {
+        openShortContextMenu(ev, menuBtn.dataset.shortMenuId);
+        return;
+      }
+      const card = ev.target.closest(".short-card[data-short-id]");
+      if (card) {
+        closeAllShortsModal();
+        openShortPlayer(card.dataset.shortId);
+      }
+    });
+  }
 
   if (loadMoreWrap) {
     const remaining = list.length - visible.length;
@@ -4118,12 +6294,16 @@ async function renderTeacherShortsManager() {
   if (!container) return;
 
   let storageTxt = "";
-  try {
-    const est = await DataService.Shorts.estimateStorage();
-    if (est.supported && typeof est.usage === 'number') {
-      storageTxt = ` · ใช้พื้นที่ ${formatBytesReadable(est.usage)}`;
-    }
-  } catch (e) {}
+  if (DataService.Cloud.isCloudActive()) {
+    storageTxt = " · Cloud Sync (Cloudinary)";
+  } else {
+    try {
+      const est = await DataService.Shorts.estimateStorage();
+      if (est.supported && typeof est.usage === 'number') {
+        storageTxt = ` · ใช้พื้นที่ ${formatBytesReadable(est.usage)}`;
+      }
+    } catch (e) {}
+  }
 
   if (badge) badge.innerText = `${cachedShortsMeta.length} คลิป${storageTxt}`;
   if (typeof updateTeacherKpisAndBadges === 'function') updateTeacherKpisAndBadges();
@@ -4141,8 +6321,8 @@ async function renderTeacherShortsManager() {
   const remaining = cachedShortsMeta.length - visible.length;
 
   container.innerHTML = `
-    <div style="overflow-x:auto; max-height:360px; border:1px solid #E2E8F0; border-radius:12px;">
-      <table class="teacher-report-table">
+    <div class="table-scroll-wrap" style="max-height:360px; border:1px solid #E2E8F0; border-radius:12px;">
+      <table class="teacher-report-table has-sticky-col-2">
         <thead>
           <tr>
             <th>ปก</th>
@@ -4156,10 +6336,12 @@ async function renderTeacherShortsManager() {
           </tr>
         </thead>
         <tbody>
-          ${visible.map(item => `
+          ${visible.map(item => {
+            const safeId = escapeHtml(item.id);
+            return `
             <tr>
               <td>
-                <img src="${item.thumbDataUrl || ''}" style="width:32px; height:52px; object-fit:cover; border-radius:6px; cursor:pointer; background:#0F172A;" onclick="openShortPlayer('${item.id}')" loading="lazy">
+                <img src="${getShortThumbSrc(item)}" style="width:32px; height:52px; object-fit:cover; border-radius:6px; cursor:pointer; background:#0F172A;" data-tshort-action="play" data-short-id="${safeId}" loading="lazy">
               </td>
               <td style="text-align:left; font-weight:700; max-width:220px;">${escapeHtml(item.title)}</td>
               <td><span class="score-badge" style="background:#EEF2FF; color:#4338CA;">${getUnitLabelShort(item.unitId)}</span></td>
@@ -4169,13 +6351,14 @@ async function renderTeacherShortsManager() {
               <td><b>${(item.views || 0).toLocaleString()}</b></td>
               <td>
                 <div style="display:flex; gap:5px; justify-content:center;">
-                  <button class="btn btn-outline" style="min-height:30px; padding:3px 9px; font-size:0.74rem;" onclick="openShortPlayer('${item.id}')">${getSymbolIcon('play', 13)} เล่น</button>
-                  <button class="btn btn-outline" style="min-height:30px; padding:3px 9px; font-size:0.74rem;" onclick="openShortEditModal('${item.id}')" title="แก้ไข">${getSymbolIcon('edit2', 13)}</button>
-                  <button class="btn btn-danger" style="min-height:30px; padding:3px 9px; font-size:0.74rem;" onclick="deleteShortClip('${item.id}')" title="ลบ">${getSymbolIcon('trash', 13)}</button>
+                  <button type="button" class="btn btn-outline" style="min-height:30px; padding:3px 9px; font-size:0.74rem;" data-tshort-action="play" data-short-id="${safeId}">${getSymbolIcon('play', 13)} เล่น</button>
+                  <button type="button" class="btn btn-outline" style="min-height:30px; padding:3px 9px; font-size:0.74rem;" data-tshort-action="edit" data-short-id="${safeId}" title="แก้ไข">${getSymbolIcon('edit2', 13)}</button>
+                  <button type="button" class="btn btn-danger" style="min-height:30px; padding:3px 9px; font-size:0.74rem;" data-tshort-action="delete" data-short-id="${safeId}" title="ลบ">${getSymbolIcon('trash', 13)}</button>
                 </div>
               </td>
             </tr>
-          `).join("")}
+          `;
+          }).join("")}
         </tbody>
       </table>
     </div>
@@ -4187,6 +6370,19 @@ async function renderTeacherShortsManager() {
       </div>
     ` : ''}
   `;
+
+  if (!container.dataset.delegatedBound) {
+    container.dataset.delegatedBound = "1";
+    container.addEventListener("click", (ev) => {
+      const target = ev.target.closest("[data-tshort-action][data-short-id]");
+      if (!target) return;
+      const action = target.dataset.tshortAction;
+      const shortId = target.dataset.shortId;
+      if (action === "play") openShortPlayer(shortId);
+      else if (action === "edit") openShortEditModal(shortId);
+      else if (action === "delete") deleteShortClip(shortId);
+    });
+  }
 }
 
 // =========================================================
@@ -4199,8 +6395,17 @@ let isSpeakingAudio = false;
 function populateVoices() {
   if ('speechSynthesis' in window) {
     availableVoices = window.speechSynthesis.getVoices() || [];
-    if (availableVoices.some(v => v && typeof v.lang === 'string' && v.lang.toLowerCase().includes('th'))) {
-      document.getElementById("edgeEnforceModal")?.classList.add("hidden");
+    const hasThai = availableVoices.some(v => v && typeof v.lang === 'string' && v.lang.toLowerCase().includes('th'));
+    if (hasThai) {
+      const dev = detectDeviceAndOS();
+      if (!dev.isInAppBrowser) {
+        clearTimeout(edgeVoiceCheckTimer);
+        const modal = document.getElementById("edgeEnforceModal");
+        if (modal && !modal.classList.contains("hidden")) {
+          modal.classList.add("hidden");
+          syncBodyScrollLock();
+        }
+      }
     }
   }
 }
@@ -4274,72 +6479,128 @@ window.onload = async function() {
   const favLink = document.getElementById("platformFavicon");
   if (brandLogoImg && brandLogoImg.src) {
     if (favLink) favLink.href = brandLogoImg.src;
-    const aiFabImg = document.getElementById("aiFabDinoImg");
-    const aiHeadImg = document.getElementById("aiHeadDinoImg");
-    if (aiFabImg) aiFabImg.src = brandLogoImg.src;
-    if (aiHeadImg) aiHeadImg.src = brandLogoImg.src;
   }
   hydrateStaticIcons();
   populateVoices();
   checkEdgeEnforcement();
+
+  // Initialize Firebase Cloud BEFORE Kahoot Monitor & Real-Time Listeners
+  const cloudState = DataService.Cloud.init();
   if (typeof initKahootMonitorSync === 'function') initKahootMonitorSync();
-  if (typeof initAiChatAssistant === 'function') initAiChatAssistant();
 
   let tickCount = 0;
   setInterval(() => {
     tickCount++;
     const el = document.getElementById("liveClock");
     if (el) el.innerText = new Date().toLocaleTimeString('th-TH');
-    if (!document.getElementById("teacherSection").classList.contains("hidden")) {
-      renderTeacherKahootMonitor();
+    if (tickCount % 5 === 0) {
+      const teacherSec = document.getElementById("teacherSection");
+      const kahootPane = document.getElementById("tPaneKahoot");
+      if (teacherSec && !teacherSec.classList.contains("hidden") && kahootPane && !kahootPane.classList.contains("hidden")) {
+        renderTeacherKahootMonitor();
+      }
+      const learnSec = document.getElementById("learnSection");
+      if (learnSec && !learnSec.classList.contains("hidden")) {
+        if (typeof renderLiveKahootHomeBanner === 'function') renderLiveKahootHomeBanner();
+      }
     }
     if (!document.getElementById("kViewHostLive").classList.contains("hidden")) {
       updateHostLiveElapsedUI();
     }
-    if (tickCount % 3 === 0 && !document.getElementById("learnSection").classList.contains("hidden")) {
-      if (typeof renderLiveKahootHomeBanner === 'function') renderLiveKahootHomeBanner();
-    }
   }, 1000);
 
-  const cloudState = DataService.Cloud.init();
   if (cloudState.mode === 'firebase') {
-    await Promise.all([
-      DataService.Cloud.fetchAllUsersToLocalCache(),
-      DataService.Cloud.fetchQuestsFromCloud()
-    ]);
-  }
+    // Cloud Single Source of Truth: real-time Firestore listeners (zero localStorage/IndexedDB unioning)
+    DataService.Cloud.subscribeTopLeaderboard();
+    DataService.Cloud.subscribeQuests();
+    DataService.Cloud.subscribeShorts();
 
-  const sess = DataService.Users.getSession();
+    if (DataService.Cloud._auth && typeof DataService.Cloud._auth.onAuthStateChanged === 'function') {
+      DataService.Cloud._auth.onAuthStateChanged(async (fbUser) => {
+        if (_isExplicitAuthSubmit) return;
+        if (!fbUser) {
+          if (_activeBoundAuthUid !== null || (currentUser && currentUser.isLoggedIn)) {
+            _activeBoundAuthUid = null;
+            DataService.Cloud.unsubscribeUserScopedListeners();
+            currentUser = createDefaultUnauthUser();
+            updateTopAccountWidget();
+            renderUnitCards();
+            renderHomeDashboard();
+            if (typeof renderAccountPage === 'function') renderAccountPage();
+            if (typeof updateTeacherKpisAndBadges === 'function') updateTeacherKpisAndBadges();
+          }
+          return;
+        }
 
-  if (sess.role === "teacher") {
-    const tName = sess.teacherName || "ครูผู้สอน";
-    currentUser = {
-      email: sess.email || "teacher@admin.local",
-      name: tName,
-      year: "ครูผู้สอน",
-      role: "teacher",
-      isLoggedIn: true,
-      avatarDataUrl: DataService.Users.getTeacherAvatar(),
-      xp: 999,
-      likedShorts: [],
-      receivedShorts: [],
-      activityHistory: [],
-      badges: BADGE_CATALOG.map(b => b.id),
-      claimedLabXp: [],
-      completedTeacherQuests: [],
-      customRewards: [],
-      streak: { count: 1, lastDate: getTodayDateKey() }
-    };
-  } else if (sess.email) {
-    const restored = DataService.Users.getByEmail(sess.email);
-    if (restored) {
-      currentUser = restored;
-      currentUser.isLoggedIn = true;
-      updateDailyStreak();
-      ensureDailyQuestReset();
-      checkAndUnlockBadges(true);
-      evaluateTeacherQuests(true);
-      DataService.Users.saveUser(currentUser);
+        if (fbUser.uid === _activeBoundAuthUid && currentUser && currentUser.isLoggedIn) {
+          return;
+        }
+
+        let profile = await DataService.Cloud.fetchUserByUid(fbUser.uid);
+        if (!profile) {
+          // Graceful fallback if auth account exists without users/{uid} doc yet
+          profile = normalizeUserRecord({
+            uid: fbUser.uid,
+            email: fbUser.email || "",
+            name: fbUser.displayName || (fbUser.email ? fbUser.email.split("@")[0] : "ผู้เรียน"),
+            year: "ปวช.1",
+            role: "student",
+            isLoggedIn: true,
+            xp: 0,
+            currentUnit: 1,
+            currentTopicIdx: 0,
+            currentTopic: "1.1 ยุคและระดับของภาษาคอมพิวเตอร์",
+            units: createEmptyUnitsMap(),
+            badges: ["first_step"]
+          });
+          await DataService.Cloud._db.collection("users").doc(fbUser.uid).set(buildCloudUserPayload(profile), { merge: true }).catch(() => {});
+          await DataService.Cloud.syncPublicLeaderboard(profile).catch(() => {});
+        }
+
+        applyAuthenticatedUserSession(profile, { skipInitialSave: true });
+        updateTopAccountWidget();
+        renderUnitCards();
+        renderHomeDashboard();
+        renderTeacherReportTable();
+        renderTeacherQuestsManageList();
+        if (typeof renderAccountPage === 'function') renderAccountPage();
+        if (typeof updateTeacherKpisAndBadges === 'function') updateTeacherKpisAndBadges();
+      });
+    }
+  } else {
+    // Offline Local Demo Fallback
+    const sess = DataService.Users.getSession();
+
+    if (sess.role === "teacher") {
+      const tName = sess.teacherName || "ครูผู้สอน";
+      currentUser = normalizeUserRecord({
+        email: sess.email || "teacher@admin.local",
+        name: tName,
+        year: "ครูผู้สอน",
+        role: "teacher",
+        isLoggedIn: true,
+        avatarDataUrl: DataService.Users.getTeacherAvatar(),
+        xp: 999,
+        likedShorts: [],
+        receivedShorts: [],
+        activityHistory: [],
+        badges: BADGE_CATALOG.map(b => b.id),
+        claimedLabXp: [],
+        completedTeacherQuests: [],
+        customRewards: [],
+        streak: { count: 1, lastDate: getTodayDateKey() }
+      });
+    } else if (sess.email) {
+      const restored = DataService.Users.getByEmail(sess.email);
+      if (restored) {
+        currentUser = restored;
+        currentUser.isLoggedIn = true;
+        updateDailyStreak();
+        ensureDailyQuestReset();
+        checkAndUnlockBadges(true);
+        evaluateTeacherQuests(true);
+        DataService.Users.saveUser(currentUser);
+      }
     }
   }
 
@@ -4349,18 +6610,18 @@ window.onload = async function() {
   renderTeacherReportTable();
   renderTeacherKahootMonitor();
   renderTeacherQuestsManageList();
-  await refreshShortsUI();
+  if (cloudState.mode !== 'firebase') {
+    await refreshShortsUI();
+  }
   if (typeof updateTeacherKpisAndBadges === 'function') updateTeacherKpisAndBadges();
 
-  // URL Deep-Link ?short=<id> Auto-Open Shared Clip
+  // URL Deep-Link ?short=<id> Auto-Open Shared Clip (supports cold Firestore fetch across devices)
   try {
     const params = new URLSearchParams(window.location.search);
     const sharedShortId = params.get("short");
     if (sharedShortId) {
-      const found = cachedShortsMeta.find(s => s.id === sharedShortId);
-      if (found) {
-        await openShortPlayer(sharedShortId);
-      } else {
+      const opened = await openShortPlayer(sharedShortId);
+      if (!opened) {
         showToast("ไม่พบคลิปสั้นที่แชร์มาในคลังจัดเก็บ (อาจถูกลบแล้ว)", "warning");
       }
     }
@@ -4371,10 +6632,12 @@ function openLoginModal() {
   showAuthError("");
   if (typeof updateTeacherAuthFormUI === 'function') updateTeacherAuthFormUI();
   document.getElementById("loginModal").classList.remove("hidden");
+  syncBodyScrollLock();
 }
 function closeLoginModal() {
   showAuthError("");
   document.getElementById("loginModal").classList.add("hidden");
+  syncBodyScrollLock();
 }
 
 function switchLoginRole(role) {
@@ -4407,6 +6670,19 @@ function switchNav(nav) {
   }
 
   stopTopicAudio();
+  clearInterval(quizTimer);
+  if (typeof clearActiveMiniGameTimers === 'function') clearActiveMiniGameTimers();
+  if (nav !== 'kahoot') {
+    const isActiveHost = (typeof kHostPhase !== 'undefined') &&
+      (kHostPhase === 'lobby' || kHostPhase === 'playing' || kHostPhase === 'leaderboard');
+    if (!isActiveHost) {
+      if (typeof stopPlayerHeartbeat === 'function') stopPlayerHeartbeat();
+      if (typeof stopCloudPlayerListeners === 'function') stopCloudPlayerListeners();
+    }
+  }
+  if (nav !== 'teacher') {
+    if (typeof clearMonitorPlayerListeners === 'function') clearMonitorPlayerListeners(null);
+  }
   document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
   document.querySelectorAll(".m-nav-btn").forEach(b => b.classList.remove("active"));
   document.getElementById("learnSection").classList.add("hidden");
@@ -4454,6 +6730,7 @@ function switchNav(nav) {
     renderTeacherQuestsManageList();
     updateTeacherKpisAndBadges();
   }
+  syncBodyScrollLock();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -4543,9 +6820,16 @@ function renderLiveKahootHomeBanner() {
   const room = activeRooms[0];
   const pinCode = room.fullPin || room.pin || "-";
   const roomTitle = room.unitTitle || room.title || "ห้องแข่งขันภาษา C";
-  const pCount = Object.keys(room.players || {}).length;
-  document.getElementById("homeLiveKahootTitle").innerHTML = `${getSymbolIcon('zap', 16)} มีห้องแข่งขัน Kahoot เปิดอยู่! (${activeRooms.length} ห้อง)`;
-  document.getElementById("homeLiveKahootSub").innerText = `${roomTitle} · PIN: ${pinCode} · ผู้เล่น ${pCount} คน`;
+  const pCount = (typeof room.playerCount === 'number' && room.playerCount >= Object.keys(room.players || {}).length)
+    ? room.playerCount
+    : Object.keys(room.players || {}).length;
+  document.getElementById("homeLiveKahootTitle").innerHTML =
+    `<span class="lk-title-text">${getSymbolIcon('zap', 15)} ห้องแข่ง Kahoot เปิดอยู่!</span>` +
+    `<span class="lk-room-badge">${activeRooms.length} ห้อง</span>`;
+  document.getElementById("homeLiveKahootSub").innerHTML =
+    `<span class="lk-meta-item">${escapeHTML(roomTitle)}</span>` +
+    `<span class="lk-meta-chip">PIN: ${escapeHTML(pinCode)}</span>` +
+    `<span class="lk-meta-item">ผู้เล่น ${pCount} คน</span>`;
   banner.dataset.pin = pinCode;
   banner.classList.remove("hidden");
 }
@@ -4688,7 +6972,7 @@ function renderDailyQuestsCard() {
               ${done
                 ? `<span style="font-size:0.76rem; font-weight:800; color:#059669; display:inline-flex; align-items:center; gap:4px;">${getSymbolIcon('check', 14)} สำเร็จแล้ว</span>`
                 : (isManual
-                  ? `<button type="button" class="btn btn-teacher" style="min-height:32px; padding:4px 10px; font-size:0.74rem;" onclick="claimManualTeacherQuest('${tq.id}')">ยืนยันส่งภารกิจ</button>`
+                  ? `<button type="button" class="btn btn-teacher" style="min-height:32px; padding:4px 10px; font-size:0.74rem;" data-claim-quest-id="${escapeHtml(tq.id)}">ยืนยันส่งภารกิจ</button>`
                   : `<span style="font-size:0.78rem; font-weight:800; color:#6D28D9; background:#EDE9FE; padding:4px 10px; border-radius:99px;">${prog.current}/${prog.target}</span>`
                 )
               }
@@ -4697,6 +6981,16 @@ function renderDailyQuestsCard() {
         `;
       }).join("")}
     `;
+
+    if (!teacherWrap.dataset.delegatedBound) {
+      teacherWrap.dataset.delegatedBound = "1";
+      teacherWrap.addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-claim-quest-id]");
+        if (btn) {
+          claimManualTeacherQuest(btn.dataset.claimQuestId);
+        }
+      });
+    }
   }
 }
 
@@ -4850,8 +7144,8 @@ function renderTeacherQuestsManageList() {
   }
 
   container.innerHTML = `
-    <div style="overflow-x:auto; border:1px solid #E2E8F0; border-radius:12px; background:#FFFFFF;">
-      <table class="teacher-report-table">
+    <div class="table-scroll-wrap quests-table-wrap">
+      <table class="teacher-report-table has-sticky-col-1">
         <thead>
           <tr>
             <th style="text-align:left;">ชื่อภารกิจ &amp; คำอธิบาย</th>
@@ -4878,9 +7172,9 @@ function renderTeacherQuestsManageList() {
               </td>
               <td>
                 <div style="display:flex; gap:5px; justify-content:center; flex-wrap:wrap;">
-                  <button type="button" class="btn btn-outline" style="min-height:30px; padding:3px 9px; font-size:0.72rem;" onclick="toggleTeacherQuestActive('${escapeHTML(q.id)}')">${q.active !== false ? 'ปิด' : 'เปิด'}</button>
-                  <button type="button" class="btn btn-outline" style="min-height:30px; padding:3px 9px; font-size:0.72rem;" onclick="editTeacherQuest('${escapeHTML(q.id)}')" title="แก้ไข">${getSymbolIcon('edit2', 13)}</button>
-                  <button type="button" class="btn btn-danger" style="min-height:30px; padding:3px 9px; font-size:0.72rem;" onclick="deleteTeacherQuest('${escapeHTML(q.id)}')" title="ลบ">${getSymbolIcon('trash', 13)}</button>
+                  <button type="button" class="btn btn-outline" style="min-height:30px; padding:3px 9px; font-size:0.72rem;" data-quest-action="toggle" data-quest-id="${escapeHTML(q.id)}">${q.active !== false ? 'ปิด' : 'เปิด'}</button>
+                  <button type="button" class="btn btn-outline" style="min-height:30px; padding:3px 9px; font-size:0.72rem;" data-quest-action="edit" data-quest-id="${escapeHTML(q.id)}" title="แก้ไข">${getSymbolIcon('edit2', 13)}</button>
+                  <button type="button" class="btn btn-danger" style="min-height:30px; padding:3px 9px; font-size:0.72rem;" data-quest-action="delete" data-quest-id="${escapeHTML(q.id)}" title="ลบ">${getSymbolIcon('trash', 13)}</button>
                 </div>
               </td>
             </tr>
@@ -4889,6 +7183,19 @@ function renderTeacherQuestsManageList() {
       </table>
     </div>
   `;
+
+  if (!container.dataset.delegatedBound) {
+    container.dataset.delegatedBound = "1";
+    container.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-quest-action][data-quest-id]");
+      if (!btn) return;
+      const action = btn.dataset.questAction;
+      const qId = btn.dataset.questId;
+      if (action === "toggle") toggleTeacherQuestActive(qId);
+      else if (action === "edit") editTeacherQuest(qId);
+      else if (action === "delete") deleteTeacherQuest(qId);
+    });
+  }
 }
 
 function renderTop5Leaderboard() {
@@ -4906,7 +7213,10 @@ function renderTop5Leaderboard() {
   const rankColors = ["#D97706", "#64748B", "#B45309", "#4338CA", "#4338CA"];
   const rankBgs = ["#FEF3C7", "#E2E8F0", "#FFEDD5", "#EEF2FF", "#EEF2FF"];
   box.innerHTML = top.map((u, idx) => {
-    const isMe = currentUser.isLoggedIn && currentUser.email.toLowerCase() === u.email.toLowerCase();
+    const isMe = currentUser.isLoggedIn && (
+      (currentUser.uid && u.uid && currentUser.uid === u.uid) ||
+      (u.email && currentUser.email && currentUser.email.toLowerCase() === u.email.toLowerCase())
+    );
     const lv = getLevelInfo(u.xp || 0);
     const rankContent = idx < 3
       ? getSymbolIcon('trophy', 15)
@@ -4994,7 +7304,7 @@ function renderAccountPage() {
 
   document.getElementById("accEditName").value = currentUser.name;
   document.getElementById("accEditYearWrap").classList.toggle("hidden", isTeacher);
-  document.getElementById("accEditPassWrap").classList.toggle("hidden", isTeacher);
+  document.getElementById("accEditPassWrap").classList.toggle("hidden", isTeacher && !DataService.Cloud.isCloudActive());
   if (!isTeacher && currentUser.year) {
     document.getElementById("accEditYear").value = currentUser.year;
   }
@@ -5036,21 +7346,46 @@ function switchAccountSubtab(tab) {
   if (tab === 'history') renderAccountHistoryAndBadges();
 }
 
-function handleAccountPageProfileSave(e) {
+async function handleAccountPageProfileSave(e) {
   e.preventDefault();
   if (!currentUser || !currentUser.isLoggedIn) return;
   const newName = document.getElementById("accEditName").value.trim();
   const newPass = document.getElementById("accEditNewPass").value;
   if (!newName) return;
 
-  if (currentUser.role !== 'teacher' && newPass && newPass.length < 4) {
-    showToast("รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 4 ตัวอักษร", "error");
+  if (newPass && newPass.length < 6) {
+    showToast("รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร", "error");
     return;
   }
 
   currentUser.name = newName;
-  if (currentUser.role === 'teacher') {
-    DataService.Users.setTeacherSession(newName);
+
+  if (DataService.Cloud.isCloudActive() && currentUser.uid) {
+    const patch = { name: newName };
+    if (currentUser.role !== 'teacher') {
+      currentUser.year = document.getElementById("accEditYear").value;
+      patch.year = currentUser.year;
+      recordUserActivity("profile_update", currentUser.currentUnit || 1, `อัปเดตข้อมูลบัญชี (${newName})`);
+    }
+    try {
+      await DataService.Cloud.updateUserFields(currentUser.uid, patch);
+      const fbUser = DataService.Cloud._auth ? DataService.Cloud._auth.currentUser : null;
+      if (fbUser) {
+        await fbUser.updateProfile({ displayName: newName }).catch(() => {});
+        if (newPass) {
+          await fbUser.updatePassword(newPass);
+        }
+      }
+    } catch (err) {
+      if (err && err.code === 'auth/requires-recent-login') {
+        showToast("เพื่อความปลอดภัย กรุณาออกจากระบบแล้วเข้าสู่ระบบใหม่ก่อนเปลี่ยนรหัสผ่าน", "warning");
+      } else {
+        showToast(`บันทึกข้อมูลบน Cloud ไม่สำเร็จ: ${mapFirebaseAuthErrorThai(err)}`, "error");
+      }
+      return;
+    }
+  } else if (currentUser.role === 'teacher') {
+    DataService.Users.setTeacherSession(newName, currentUser.email);
   } else {
     currentUser.year = document.getElementById("accEditYear").value;
     if (newPass) {
@@ -5059,15 +7394,21 @@ function handleAccountPageProfileSave(e) {
     recordUserActivity("profile_update", currentUser.currentUnit || 1, `อัปเดตข้อมูลบัญชี (${newName})`);
     saveCurrentProgress();
   }
+
+  const passInp = document.getElementById("accEditNewPass");
+  if (passInp) passInp.value = "";
   updateTopAccountWidget();
   renderAccountPage();
   renderHomeDashboard();
   playSfx('success');
-  showToast("บันทึกการเปลี่ยนแปลงบัญชีเรียบร้อยแล้ว!", "success");
+  showToast(newPass ? "บันทึกข้อมูลบัญชีและเปลี่ยนรหัสผ่านเรียบร้อยแล้ว!" : "บันทึกการเปลี่ยนแปลงบัญชีเรียบร้อยแล้ว!", "success");
 }
 
 function getReceivedShortsForCurrentUser() {
   if (!currentUser || !currentUser.isLoggedIn) return [];
+  if (DataService.Cloud.isCloudActive()) {
+    return Array.isArray(cloudRealtimeState.sharedInbox) ? cloudRealtimeState.sharedInbox : [];
+  }
   if (currentUser.role === 'teacher') {
     try {
       const parsed = JSON.parse(safeStorage.getItem("c_edu_teacher_received_shorts_v1") || "[]");
@@ -5087,19 +7428,21 @@ function renderAccountLikedShorts() {
 
   if (recSec && recContainer) {
     const recList = getReceivedShortsForCurrentUser();
-    if (recList.length > 0) {
+    const orderedRecs = DataService.Cloud.isCloudActive() ? recList : recList.slice().reverse();
+    if (orderedRecs.length > 0) {
       recSec.classList.remove("hidden");
       recContainer.innerHTML = `
         <div class="liked-shorts-grid">
-          ${recList.slice().reverse().map(rec => {
+          ${orderedRecs.map(rec => {
             const liveMeta = cachedShortsMeta.find(s => s.id === rec.shortId);
-            const thumbSrc = (liveMeta && liveMeta.thumbDataUrl) || rec.thumbDataUrl || '';
+            const thumbSrc = getShortThumbSrc(liveMeta) || getShortThumbSrc(rec) || '';
             const titleTxt = (liveMeta && liveMeta.title) || rec.title || 'คลิปสั้น';
             const durSec = (liveMeta && liveMeta.durationSec) || rec.durationSec || 0;
             const sentDate = rec.sentAt ? new Date(rec.sentAt).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' }) : '';
+            const safeShortId = escapeHtml(rec.shortId);
             return `
               <div style="background:#0F172A; color:#F8FAFC; border-radius:14px; padding:10px; border:1px solid #334155; display:flex; flex-direction:column; gap:8px;">
-                <div class="short-thumb-wrap" style="cursor:pointer;" onclick="openShortPlayer('${escapeHtml(rec.shortId)}')">
+                <div class="short-thumb-wrap" style="cursor:pointer;" data-acc-short-action="play" data-short-id="${safeShortId}">
                   ${thumbSrc ? `<img class="short-thumb-img" src="${thumbSrc}" alt="${escapeHtml(titleTxt)}" loading="lazy">` : `<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#94A3B8;">${getSymbolIcon('film', 24)}</div>`}
                   <span class="short-dur-pill">${formatDurationMMSS(durSec)}</span>
                 </div>
@@ -5107,22 +7450,31 @@ function renderAccountLikedShorts() {
                 <div style="font-size:0.74rem; color:#A5B4FC; font-weight:700;">จาก: ${escapeHtml(rec.fromName || 'ผู้ใช้งาน')}</div>
                 ${rec.note ? `<div style="font-size:0.72rem; color:#CBD5E1; background:rgba(255,255,255,0.08); padding:4px 7px; border-radius:7px;">${escapeHtml(rec.note)}</div>` : ''}
                 ${sentDate ? `<div style="font-size:0.68rem; color:#94A3B8;">${escapeHtml(sentDate)}</div>` : ''}
-                <button class="btn btn-primary" style="min-height:32px; padding:4px 8px; font-size:0.75rem; margin-top:auto;" onclick="openShortPlayer('${escapeHtml(rec.shortId)}')">${getSymbolIcon('play', 13)} เปิดดูคลิป</button>
+                <button type="button" class="btn btn-primary" style="min-height:32px; padding:4px 8px; font-size:0.75rem; margin-top:auto;" data-acc-short-action="play" data-short-id="${safeShortId}">${getSymbolIcon('play', 13)} เปิดดูคลิป</button>
               </div>
             `;
           }).join("")}
         </div>
       `;
+      if (!recContainer.dataset.delegatedBound) {
+        recContainer.dataset.delegatedBound = "1";
+        recContainer.addEventListener("click", (ev) => {
+          const target = ev.target.closest("[data-acc-short-action][data-short-id]");
+          if (target && target.dataset.accShortAction === "play") {
+            openShortPlayer(target.dataset.shortId);
+          }
+        });
+      }
     } else {
       recSec.classList.add("hidden");
       recContainer.innerHTML = "";
     }
   }
 
-  const userKey = currentUser.isLoggedIn ? currentUser.email.toLowerCase() : "";
+  const userKey = getCurrentShortLikeKey();
   const likedIds = Array.isArray(currentUser.likedShorts) ? currentUser.likedShorts : [];
   const likedItems = cachedShortsMeta.filter(s =>
-    likedIds.includes(s.id) || (Array.isArray(s.likedBy) && userKey && s.likedBy.includes(userKey))
+    likedIds.includes(s.id) || (Array.isArray(s.likedBy) && userKey && userKey !== 'guest' && s.likedBy.includes(userKey))
   );
 
   if (badgeEl) badgeEl.innerText = likedItems.length;
@@ -5139,25 +7491,54 @@ function renderAccountLikedShorts() {
 
   container.innerHTML = `
     <div class="liked-shorts-grid">
-      ${likedItems.map(item => `
+      ${likedItems.map(item => {
+        const safeId = escapeHtml(item.id);
+        return `
         <div style="background:#0F0F0F; color:#F4F4F5; border-radius:14px; padding:10px; border:1px solid #27272A; display:flex; flex-direction:column; gap:8px;">
-          <div class="short-thumb-wrap" style="cursor:pointer;" onclick="openShortPlayer('${item.id}')">
-            <img class="short-thumb-img" src="${item.thumbDataUrl || ''}" alt="${escapeHtml(item.title)}" loading="lazy">
+          <div class="short-thumb-wrap" style="cursor:pointer;" data-acc-short-action="play" data-short-id="${safeId}">
+            <img class="short-thumb-img" src="${getShortThumbSrc(item)}" alt="${escapeHtml(item.title)}" loading="lazy">
             <span class="short-dur-pill">${formatDurationMMSS(item.durationSec)}</span>
           </div>
           <div class="short-title-text" style="font-size:0.84rem;" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
           <div style="display:flex; gap:6px; margin-top:auto;">
-            <button class="btn btn-primary" style="flex:1; min-height:32px; padding:4px 8px; font-size:0.75rem;" onclick="openShortPlayer('${item.id}')">${getSymbolIcon('play', 13)} เปิดดูซ้ำ</button>
-            <button class="btn btn-outline" style="min-height:32px; padding:4px 8px; font-size:0.75rem; background:#18181B; color:#FDA4AF; border-color:#3F3F46;" onclick="unlikeShortFromAccount('${item.id}')" title="ยกเลิกถูกใจ">${getSymbolIcon('x', 13)}</button>
+            <button type="button" class="btn btn-primary" style="flex:1; min-height:32px; padding:4px 8px; font-size:0.75rem;" data-acc-short-action="play" data-short-id="${safeId}">${getSymbolIcon('play', 13)} เปิดดูซ้ำ</button>
+            <button type="button" class="btn btn-outline" style="min-height:32px; padding:4px 8px; font-size:0.75rem; background:#18181B; color:#FDA4AF; border-color:#3F3F46;" data-acc-short-action="unlike" data-short-id="${safeId}" title="ยกเลิกถูกใจ">${getSymbolIcon('x', 13)}</button>
           </div>
         </div>
-      `).join("")}
+      `;
+      }).join("")}
     </div>
   `;
+
+  if (!container.dataset.delegatedBound) {
+    container.dataset.delegatedBound = "1";
+    container.addEventListener("click", (ev) => {
+      const target = ev.target.closest("[data-acc-short-action][data-short-id]");
+      if (!target) return;
+      const action = target.dataset.accShortAction;
+      const shortId = target.dataset.shortId;
+      if (action === "play") openShortPlayer(shortId);
+      else if (action === "unlike") unlikeShortFromAccount(shortId);
+    });
+  }
 }
 
 async function unlikeShortFromAccount(shortId) {
   if (!currentUser || !currentUser.isLoggedIn) return;
+  if (DataService.Cloud.isCloudActive() && currentUser.uid) {
+    try {
+      await DataService.Cloud.toggleShortLikeTransaction(shortId, currentUser.uid);
+      if (Array.isArray(currentUser.likedShorts)) {
+        currentUser.likedShorts = currentUser.likedShorts.filter(id => id !== shortId);
+      }
+      renderAccountLikedShorts();
+      showToast("นำคลิปออกจากรายการถูกใจแล้ว", "info");
+    } catch (err) {
+      showToast(`ไม่สามารถยกเลิกถูกใจได้: ${err.message || err}`, "error");
+    }
+    return;
+  }
+
   const userKey = currentUser.email.toLowerCase();
   await DataService.Shorts.updateMeta(shortId, (cur) => {
     const likedBy = Array.isArray(cur.likedBy) ? cur.likedBy.filter(k => k !== userKey) : [];
@@ -5304,13 +7685,13 @@ function renderUnitCards() {
     }
 
     card.innerHTML = `
-      <div style="display:flex; justify-content:space-between; align-items:center;">
+      <div class="unit-card-top">
         <div class="unit-badge" style="background: ${uData.color};">หน่วยที่ ${u}</div>
-        <span style="font-size:0.75rem; font-weight:700; color:#64748B;">5 มินิเกม</span>
+        <span class="unit-mini-count">5 มินิเกม</span>
       </div>
-      <h3 style="font-size: 1.05rem; margin: 6px 0; color: #0F172A;">${uData.title.replace(`หน่วย ${u} `, '')}</h3>
-      <p style="font-size: 0.8rem; color: #64748B; line-height: 1.45;">ก่อนเรียน 10 ข้อ &rarr; 5 หัวข้อเรียงลำดับ &amp; มินิเกม &rarr; หลังเรียน 10 ข้อ</p>
-      <div style="font-size: 0.82rem; margin-top: 10px; font-weight: 700; padding-top: 8px; border-top: 1px dashed #E2E8F0;">${statusBadge}</div>
+      <h3 class="unit-card-title">${uData.title.replace(`หน่วย ${u} `, '')}</h3>
+      <p class="unit-card-desc">ก่อนเรียน 10 ข้อ &rarr; 5 หัวข้อเรียงลำดับ &amp; มินิเกม &rarr; หลังเรียน 10 ข้อ</p>
+      <div class="unit-card-status">${statusBadge}</div>
     `;
 
     if (!isLocked) card.onclick = () => selectUnitToStudy(u);
@@ -5347,6 +7728,7 @@ function selectUnitToStudy(uId) {
 function backToUnitList() {
   stopTopicAudio();
   clearInterval(quizTimer);
+  if (typeof clearActiveMiniGameTimers === 'function') clearActiveMiniGameTimers();
   document.getElementById("unitStudyContainer").classList.add("hidden");
   document.getElementById("unitListView").classList.remove("hidden");
   renderUnitCards();
@@ -5354,6 +7736,8 @@ function backToUnitList() {
 
 function startUnitPreTest(uId) {
   stopTopicAudio();
+  clearInterval(quizTimer);
+  if (typeof clearActiveMiniGameTimers === 'function') clearActiveMiniGameTimers();
   document.getElementById("pillPre").className = "step-pill active";
   document.getElementById("pillContent").className = "step-pill";
   document.getElementById("pillPost").className = "step-pill";
@@ -5365,11 +7749,11 @@ function startUnitPreTest(uId) {
   document.getElementById("preUnitTitle").innerText = `หน่วย ${uId}`;
 
   const rawBank = fullQuestionBank[uId];
-  const sampled = [...rawBank].sort(() => Math.random() - 0.5).slice(0, 10);
+  const sampled = shuffleArray(rawBank).slice(0, 10);
 
   currentQuizList = sampled.map(item => {
     const correctText = item.opts[item.ans];
-    const shuffledOpts = [...item.opts].sort(() => Math.random() - 0.5);
+    const shuffledOpts = shuffleArray(item.opts);
     return {
       q: item.q.replace(/^\d+[\.\)]\s*/, ''),
       opts: shuffledOpts,
@@ -5397,9 +7781,9 @@ function renderPreQuestion() {
       currentUser.currentUnit = activeUnitId;
       currentUser.currentTopicIdx = 0;
       currentUser.currentTopic = topicTitles[activeUnitId][0];
-      addXpReward(50, "จบแบบทดสอบก่อนเรียน");
-      recordUserActivity("pre_test", activeUnitId, `ทำแบบทดสอบก่อนเรียน หน่วยที่ ${activeUnitId} ได้ ${currentQuizScore}/10`);
-      trackDailyQuestProgress('studyOrQuiz');
+      addXpReward(50, "จบแบบทดสอบก่อนเรียน", { deferSave: true });
+      recordUserActivity("pre_test", activeUnitId, `ทำแบบทดสอบก่อนเรียน หน่วยที่ ${activeUnitId} ได้ ${currentQuizScore}/10`, { deferSave: true });
+      trackDailyQuestProgress('studyOrQuiz', null, { deferSave: true });
       saveCurrentProgress();
     }
     launchConfetti();
@@ -5430,6 +7814,7 @@ function renderPreQuestion() {
 
   quizTimeLeft = 20;
   document.getElementById("preTimer").innerText = quizTimeLeft;
+  clearInterval(quizTimer);
   quizTimer = setInterval(() => {
     quizTimeLeft--;
     document.getElementById("preTimer").innerText = quizTimeLeft;
@@ -5515,6 +7900,7 @@ function refreshTopicSubtabLocks() {
 
 function setTopicIndex(idx) {
   stopTopicAudio();
+  if (typeof clearActiveMiniGameTimers === 'function') clearActiveMiniGameTimers();
   const titles = topicTitles[activeUnitId];
   if (idx < 0 || idx >= titles.length) return;
 
@@ -5537,7 +7923,6 @@ function setTopicIndex(idx) {
     currentUser.currentTopicIdx = activeTopicIdx;
     currentUser.currentTopic = titles[activeTopicIdx];
     recordUserActivity("study_topic", activeUnitId, `เข้าศึกษาหัวข้อ ${titles[activeTopicIdx].split("(")[0].trim()}`);
-    saveCurrentProgress();
   }
 
   refreshTopicSubtabLocks();
@@ -5596,7 +7981,7 @@ function renderInteractiveSandbox(uId, tIdx) {
       <h5>${getSymbolIcon('mapPin', 16, 'color:#4F46E5;')} กลไกการทำงานเชิงลึก (How it works):</h5>
       <p>${c.how}</p>
       <h5 style="margin-top:10px;">${getSymbolIcon('terminal', 16, 'color:#0EA5E9;')} รูปแบบไวยากรณ์และการนำไปใช้ (Syntax &amp; Code Example):</h5>
-      <pre style="background:#0F172A; padding:12px 14px; border-radius:12px; font-family:'Fira Code'; font-size:0.85rem; color:#F8FAFC; overflow-x:auto; border:1px solid #334155;">${c.syntax}</pre>
+      <pre class="concept-code-pre">${c.syntax}</pre>
       ${c.extra ? `<div class="concept-extra-tip">${getSymbolIcon('bookOpen', 16, 'color:#2563EB;')} <b>เกร็ดความรู้เพิ่มเติมระดับโปร:</b> ${c.extra}</div>` : ''}
       <div class="concept-analogy-box">
         ${getSymbolIcon('lightbulb', 16, 'color:#D97706;')} <b>ตัวอย่างเปรียบเทียบให้เห็นภาพ:</b> ${c.analogy}
@@ -5691,7 +8076,7 @@ function renderInteractiveSandbox(uId, tIdx) {
             <h4>${getSymbolIcon('fileText', 18, 'color:#4F46E5;')} มินิเกม: จับคู่แปลงรหัสเทียมเป็นโค้ดภาษา C (Pseudocode Translator)</h4>
             <span class="minigame-mission-badge">${getSymbolIcon('target', 14)} ภารกิจ: คลิกทีละบรรทัดเพื่อดูการแปลงร่างจากรหัสเทียมสู่ภาษา C</span>
           </div>
-          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px; margin-top:8px;">
+          <div class="lab-compare-grid">
             <div class="code-mirror-box" style="background:#1E293B;">
               <div style="color:#FCD34D; font-weight:700; margin-bottom:6px;">${getSymbolIcon('clipboardList', 15)} รหัสเทียม (คลิกที่บรรทัด):</div>
               <div style="cursor:pointer; padding:3px 6px; border-radius:6px;" onclick="highlightPseudoLine(1)">1. START</div>
@@ -6061,7 +8446,7 @@ function renderInteractiveSandbox(uId, tIdx) {
             <span class="minigame-mission-badge">${getSymbolIcon('target', 14)} ภารกิจ: คลิกสำรวจช่องล็อกเกอร์แต่ละช่อง และลองสุ่มเปลี่ยนค่าข้อมูลในอาร์เรย์</span>
           </div>
           <div class="visual-stage">
-            <div style="display:flex; gap:8px; overflow-x:auto; width:100%; justify-content:center; padding:6px;" id="u5_locker_row">
+            <div class="lab-locker-row" id="u5_locker_row">
               <div class="matrix-cell selected" onclick="inspectLocker(0, 85, this)">
                 <div style="font-size:0.72rem; opacity:0.85;">scores[0]</div>
                 <div style="font-size:1.25rem; font-weight:800;">85</div>
@@ -6100,7 +8485,7 @@ function renderInteractiveSandbox(uId, tIdx) {
             for (int i = 0; i &lt; 4; i++) { sum += arr[i]; }
           </div>
           <div class="visual-stage">
-            <div id="arr_scan_boxes" style="display:flex; gap:10px; justify-content:center; margin-bottom:10px;">
+            <div id="arr_scan_boxes" class="lab-scan-boxes">
               <div class="ram-cell" id="scan_cell_0"><span>[0]</span><b>15</b></div>
               <div class="ram-cell" id="scan_cell_1"><span>[1]</span><b>25</b></div>
               <div class="ram-cell" id="scan_cell_2"><span>[2]</span><b>30</b></div>
@@ -6122,7 +8507,7 @@ function renderInteractiveSandbox(uId, tIdx) {
             <span class="minigame-mission-badge">${getSymbolIcon('target', 14)} ภารกิจ: คลิกที่ช่องตารางใดก็ได้เพื่อดูรหัสพิกัด [แถว Row][คอลัมน์ Col]</span>
           </div>
           <div class="visual-stage">
-            <div style="display:grid; grid-template-columns:repeat(3, auto); gap:8px; justify-content:center;">
+            <div class="lab-matrix-grid">
               <div class="matrix-cell" onclick="inspectMatrixCell(0, 0, 10, this)">[0][0] = 10</div>
               <div class="matrix-cell" onclick="inspectMatrixCell(0, 1, 20, this)">[0][1] = 20</div>
               <div class="matrix-cell" onclick="inspectMatrixCell(0, 2, 30, this)">[0][2] = 30</div>
@@ -6148,7 +8533,11 @@ function renderInteractiveSandbox(uId, tIdx) {
             <div id="train_summary_text" style="font-size:0.88rem; color:#334155; margin-top:12px; font-weight:600;"></div>
           </div>
         </div>`;
-      setTimeout(() => renderStringTrain("CODING"), 50);
+      if (activeMiniGameTimers.stringTrainInit) clearTimeout(activeMiniGameTimers.stringTrainInit);
+      activeMiniGameTimers.stringTrainInit = setTimeout(() => {
+        activeMiniGameTimers.stringTrainInit = null;
+        renderStringTrain("CODING");
+      }, 50);
     } else {
       labHtml = `
         <div class="sandbox-card animate-pop">
@@ -6156,7 +8545,7 @@ function renderInteractiveSandbox(uId, tIdx) {
             <h4>${getSymbolIcon('wrench', 18, 'color:#4F46E5;')} มินิเกม: ห้องปฏิบัติการฟังก์ชัน &lt;string.h&gt; (strlen, strcpy, strcat, strcmp)</h4>
             <span class="minigame-mission-badge">${getSymbolIcon('target', 14)} ภารกิจ: ทดลองพิมพ์ข้อความและกดปุ่มฟังก์ชันจัดการสตริง</span>
           </div>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <div class="lab-string-inputs-grid">
             <input type="text" id="str_lab_a" class="input-field" value="Hello" oninput="updateStrlenSim()">
             <input type="text" id="str_lab_b" class="input-field" value="World" oninput="updateStrlenSim()">
           </div>
@@ -6183,17 +8572,84 @@ function renderInteractiveSandbox(uId, tIdx) {
 
   container.innerHTML = `
     <div style="font-size:1.15rem; font-weight:800; color:#0F172A; margin-bottom:10px;">${escapeHTML(title)}</div>
-    ${explanationHtml}
-    ${labHtml}
-    ${playgroundHtml}
-    ${labFooterHtml}
+    <div class="lesson-mobile-tabs" role="tablist" aria-label="สลับมุมมองบทเรียนบนมือถือ">
+      <button type="button" class="lesson-mob-tab-btn active" id="lessonMobTab_concept" role="tab" aria-selected="true" onclick="switchMobileLessonTab('concept')">
+        ${getSymbolIcon('bookOpen', 14)} <span class="tab-label-full">เนื้อหา &amp; ตัวอย่าง</span><span class="tab-label-short">เนื้อหา</span>
+      </button>
+      <button type="button" class="lesson-mob-tab-btn" id="lessonMobTab_lab" role="tab" aria-selected="false" onclick="switchMobileLessonTab('lab')">
+        ${getSymbolIcon('gamepad', 14)} <span class="tab-label-full">มินิเกมจำลอง</span><span class="tab-label-short">มินิเกม</span>
+      </button>
+      <button type="button" class="lesson-mob-tab-btn" id="lessonMobTab_code" role="tab" aria-selected="false" onclick="switchMobileLessonTab('code')">
+        ${getSymbolIcon('terminal', 14)} <span class="tab-label-full">เขียนโค้ด C จริง</span><span class="tab-label-short">โค้ด C</span>
+      </button>
+    </div>
+    <div class="lesson-mobile-pane is-mobile-active" id="lessonPaneConcept">
+      ${explanationHtml}
+    </div>
+    <div class="lesson-mobile-pane" id="lessonPaneLab">
+      ${labHtml}
+      ${labFooterHtml}
+    </div>
+    <div class="lesson-mobile-pane" id="lessonPaneCode">
+      ${playgroundHtml}
+    </div>
   `;
   initLiveCPlayground(key);
+  switchMobileLessonTab("concept", true);
+}
+
+let activeMobileLessonTab = "concept";
+
+function switchMobileLessonTab(tabKey, silent = false) {
+  const validTabs = ["concept", "lab", "code"];
+  const target = validTabs.includes(tabKey) ? tabKey : "concept";
+  activeMobileLessonTab = target;
+
+  const paneMap = {
+    concept: document.getElementById("lessonPaneConcept"),
+    lab: document.getElementById("lessonPaneLab"),
+    code: document.getElementById("lessonPaneCode")
+  };
+  const btnMap = {
+    concept: document.getElementById("lessonMobTab_concept"),
+    lab: document.getElementById("lessonMobTab_lab"),
+    code: document.getElementById("lessonMobTab_code")
+  };
+
+  validTabs.forEach((k) => {
+    if (paneMap[k]) paneMap[k].classList.toggle("is-mobile-active", k === target);
+    if (btnMap[k]) {
+      btnMap[k].classList.toggle("active", k === target);
+      btnMap[k].setAttribute("aria-selected", k === target ? "true" : "false");
+    }
+  });
+
+  if (!silent && typeof playSfx === "function") playSfx("click");
 }
 
 // =========================================================
-// Interactive Mini-Game Action Functions
+// Interactive Mini-Game Action Functions (Tracked & Leak-Safe Timers)
 // =========================================================
+const activeMiniGameTimers = {
+  pdlc: null,
+  robot: null,
+  arrayScan: null,
+  cpuTranslate: null,
+  bugShake: null,
+  compileSim: null,
+  stringTrainInit: null
+};
+
+function clearActiveMiniGameTimers() {
+  if (activeMiniGameTimers.pdlc) { clearInterval(activeMiniGameTimers.pdlc); activeMiniGameTimers.pdlc = null; }
+  if (activeMiniGameTimers.robot) { clearInterval(activeMiniGameTimers.robot); activeMiniGameTimers.robot = null; }
+  if (activeMiniGameTimers.arrayScan) { clearInterval(activeMiniGameTimers.arrayScan); activeMiniGameTimers.arrayScan = null; }
+  if (activeMiniGameTimers.cpuTranslate) { clearTimeout(activeMiniGameTimers.cpuTranslate); activeMiniGameTimers.cpuTranslate = null; }
+  if (activeMiniGameTimers.bugShake) { clearTimeout(activeMiniGameTimers.bugShake); activeMiniGameTimers.bugShake = null; }
+  if (activeMiniGameTimers.compileSim) { clearTimeout(activeMiniGameTimers.compileSim); activeMiniGameTimers.compileSim = null; }
+  if (activeMiniGameTimers.stringTrainInit) { clearTimeout(activeMiniGameTimers.stringTrainInit); activeMiniGameTimers.stringTrainInit = null; }
+}
+
 function setLangLevel(lvl) {
   const icon = document.getElementById("u1_lang_icon");
   const d = document.getElementById("u1_lang_display");
@@ -6225,10 +8681,16 @@ function setLangLevel(lvl) {
 function animateCpuTranslate() {
   const d = document.getElementById("u1_lang_display");
   const desc = document.getElementById("u1_lang_desc");
+  if (!d || !desc) return;
+  if (activeMiniGameTimers.cpuTranslate) clearTimeout(activeMiniGameTimers.cpuTranslate);
   d.innerHTML = `${getSymbolIcon('clock', 18)} กำลังผ่าน Compiler แปลงเป็น 01010110...`;
-  setTimeout(() => {
-    d.innerHTML = `${getSymbolIcon('checkCircle', 18, 'color:#10B981;')} ซีพียูประมวลผลสำเร็จ! ได้ผลลัพธ์ score = 105`;
-    desc.innerText = "ยอดเยี่ยม! นี่คือกระบวนการที่โค้ดภาษา C ถูกแปลงไปสั่งงานชิปประมวลผล";
+  activeMiniGameTimers.cpuTranslate = setTimeout(() => {
+    activeMiniGameTimers.cpuTranslate = null;
+    const dNow = document.getElementById("u1_lang_display");
+    const descNow = document.getElementById("u1_lang_desc");
+    if (!dNow || !descNow) return;
+    dNow.innerHTML = `${getSymbolIcon('checkCircle', 18, 'color:#10B981;')} ซีพียูประมวลผลสำเร็จ! ได้ผลลัพธ์ score = 105`;
+    descNow.innerText = "ยอดเยี่ยม! นี่คือกระบวนการที่โค้ดภาษา C ถูกแปลงไปสั่งงานชิปประมวลผล";
     claimLabXpOnce('lab_1_0', 15, "จำลองการแปลภาษา 3 ยุค");
   }, 650);
 }
@@ -6251,13 +8713,23 @@ function setPdlcStep(s) {
 }
 
 function autoRunPdlcPipeline() {
+  if (activeMiniGameTimers.pdlc) {
+    clearInterval(activeMiniGameTimers.pdlc);
+    activeMiniGameTimers.pdlc = null;
+  }
   let step = 1;
-  const timer = setInterval(() => {
+  activeMiniGameTimers.pdlc = setInterval(() => {
+    if (!document.getElementById("pdlc_stage")) {
+      clearInterval(activeMiniGameTimers.pdlc);
+      activeMiniGameTimers.pdlc = null;
+      return;
+    }
     setPdlcStep(step);
     playSfx('pop');
     step++;
     if (step > 5) {
-      clearInterval(timer);
+      clearInterval(activeMiniGameTimers.pdlc);
+      activeMiniGameTimers.pdlc = null;
       claimLabXpOnce('lab_1_1', 15, "ครบวงจร PDLC 5 ขั้นตอน");
     }
   }, 600);
@@ -6300,8 +8772,14 @@ function highlightPseudoLine(lineNum) {
 function simulateBugCompile() {
   playSfx('error');
   const box = document.getElementById("compile_stage_box");
+  if (!box) return;
+  if (activeMiniGameTimers.bugShake) clearTimeout(activeMiniGameTimers.bugShake);
   box.classList.add("animate-shake");
-  setTimeout(() => box.classList.remove("animate-shake"), 450);
+  activeMiniGameTimers.bugShake = setTimeout(() => {
+    activeMiniGameTimers.bugShake = null;
+    const boxNow = document.getElementById("compile_stage_box");
+    if (boxNow) boxNow.classList.remove("animate-shake");
+  }, 450);
   box.innerHTML = `
     <span style="color:#EF4444; font-weight:800;">${getSymbolIcon('xCircle', 16)} Compile Failed! (1 Syntax Error)</span>
     <div style="font-family:'Fira Code'; color:#991B1B; background:#FEE2E2; padding:8px 12px; border-radius:8px; margin-top:6px; font-size:0.84rem;">
@@ -6317,10 +8795,15 @@ function simulateCompile() {
     semi.innerText = ";";
   }
   const box = document.getElementById("compile_stage_box");
+  if (!box) return;
+  if (activeMiniGameTimers.compileSim) clearTimeout(activeMiniGameTimers.compileSim);
   box.innerHTML = `<span style="color:#F59E0B; font-weight:700;">${getSymbolIcon('clock', 16)} กำลังตรวจสอบไวยากรณ์และสร้างไฟล์ .exe...</span>`;
-  setTimeout(() => {
+  activeMiniGameTimers.compileSim = setTimeout(() => {
+    activeMiniGameTimers.compileSim = null;
+    const boxNow = document.getElementById("compile_stage_box");
+    if (!boxNow) return;
     playSfx('success');
-    box.innerHTML = `
+    boxNow.innerHTML = `
       <span style="color:#10B981; font-weight:800;">${getSymbolIcon('checkCircle', 16)} การคอมไพล์สำเร็จสมบูรณ์ (0 Errors, 0 Warnings)!</span>
       <div style="font-family:'Fira Code'; color:#1E293B; margin-top:6px; font-size:0.9rem;">
         Output File: <strong>program.exe</strong> | Console: <span style="color:#4F46E5; font-weight:700;">Welcome to C Compiler!</span>
@@ -6505,27 +8988,41 @@ function toggleInfiniteLoopSim(isBroken) {
 
 let rStep = 0;
 function stepRobotForLoop() {
+  const stepIdxEl = document.getElementById("robot_step_idx");
+  const starsEl = document.getElementById("robot_stars");
+  const trackEl = document.getElementById("robot_walk_track");
+  if (!stepIdxEl || !starsEl || !trackEl) return false;
   rStep = (rStep + 1) % 5;
-  document.getElementById("robot_step_idx").innerText = rStep;
-  document.getElementById("robot_stars").innerText = rStep + 1;
+  stepIdxEl.innerText = rStep;
+  starsEl.innerText = rStep + 1;
   let track = "";
   for (let i = 0; i < 5; i++) {
     if (i < rStep) track += getSymbolIcon('checkCircle', 26, 'color:#10B981;');
     else if (i === rStep) track += getSymbolIcon('cpu', 30, 'color:#4F46E5;');
     else track += getSymbolIcon('starFilled', 26, 'color:#F59E0B;');
   }
-  document.getElementById("robot_walk_track").innerHTML = track;
+  trackEl.innerHTML = track;
+  return true;
 }
 
 function autoRunRobotForLoop() {
+  if (activeMiniGameTimers.robot) {
+    clearInterval(activeMiniGameTimers.robot);
+    activeMiniGameTimers.robot = null;
+  }
   rStep = -1;
   let count = 0;
-  const timer = setInterval(() => {
-    stepRobotForLoop();
+  activeMiniGameTimers.robot = setInterval(() => {
+    if (!stepRobotForLoop()) {
+      clearInterval(activeMiniGameTimers.robot);
+      activeMiniGameTimers.robot = null;
+      return;
+    }
     playSfx('pop');
     count++;
     if (count >= 5) {
-      clearInterval(timer);
+      clearInterval(activeMiniGameTimers.robot);
+      activeMiniGameTimers.robot = null;
       claimLabXpOnce('lab_4_1', 15, "รันหุ่นยนต์ for loop ครบ 5 รอบ");
     }
   }, 380);
@@ -6589,6 +9086,10 @@ function inspectLocker(idx, val, el) {
 }
 
 function animateArrayScanSum() {
+  if (activeMiniGameTimers.arrayScan) {
+    clearInterval(activeMiniGameTimers.arrayScan);
+    activeMiniGameTimers.arrayScan = null;
+  }
   const vals = [15, 25, 30, 20];
   let sum = 0;
   let idx = 0;
@@ -6596,17 +9097,24 @@ function animateArrayScanSum() {
     const c = document.getElementById(`scan_cell_${i}`);
     if (c) c.classList.remove("active");
   }
-  const timer = setInterval(() => {
+  activeMiniGameTimers.arrayScan = setInterval(() => {
+    const sumEl = document.getElementById("arr_sum_display");
+    if (!sumEl) {
+      clearInterval(activeMiniGameTimers.arrayScan);
+      activeMiniGameTimers.arrayScan = null;
+      return;
+    }
     if (idx < 4) {
       const c = document.getElementById(`scan_cell_${idx}`);
       if (c) c.classList.add("active");
       sum += vals[idx];
-      document.getElementById("arr_sum_display").innerHTML = `กำลังสแกน i = ${idx} (arr[${idx}] = ${vals[idx]}) &rarr; ผลรวมสะสม sum = ${sum}`;
+      sumEl.innerHTML = `กำลังสแกน i = ${idx} (arr[${idx}] = ${vals[idx]}) &rarr; ผลรวมสะสม sum = ${sum}`;
       playSfx('pop');
       idx++;
     } else {
-      clearInterval(timer);
-      document.getElementById("arr_sum_display").innerHTML = `${getSymbolIcon('sparkles', 18, 'color:#10B981;')} สแกนครบ 4 ช่องสำเร็จ! ผลรวม sum = ${sum} | ค่าเฉลี่ย = ${sum / 4}`;
+      clearInterval(activeMiniGameTimers.arrayScan);
+      activeMiniGameTimers.arrayScan = null;
+      sumEl.innerHTML = `${getSymbolIcon('sparkles', 18, 'color:#10B981;')} สแกนครบ 4 ช่องสำเร็จ! ผลรวม sum = ${sum} | ค่าเฉลี่ย = ${sum / 4}`;
       claimLabXpOnce('lab_5_1', 15, "สแกนอาร์เรย์หาผลรวม");
     }
   }, 500);
@@ -6691,6 +9199,8 @@ function finishStudyingAndUnlockPost() {
 
 function startUnitPostTest(uId) {
   stopTopicAudio();
+  clearInterval(quizTimer);
+  if (typeof clearActiveMiniGameTimers === 'function') clearActiveMiniGameTimers();
   document.getElementById("pillPre").className = "step-pill done";
   document.getElementById("pillContent").className = "step-pill done";
   document.getElementById("pillPost").className = "step-pill active";
@@ -6705,11 +9215,11 @@ function startUnitPostTest(uId) {
   document.getElementById("postUnitTitle").innerText = `หน่วย ${uId}`;
 
   const rawBank = fullQuestionBank[uId];
-  const sampled = [...rawBank].sort(() => Math.random() - 0.5).slice(0, 10);
+  const sampled = shuffleArray(rawBank).slice(0, 10);
   
   currentQuizList = sampled.map(item => {
     const correctText = item.opts[item.ans];
-    const shuffledOpts = [...item.opts].sort(() => Math.random() - 0.5);
+    const shuffledOpts = shuffleArray(item.opts);
     return {
       q: item.q.replace(/^\d+[\.\)]\s*/, ''),
       opts: shuffledOpts,
@@ -6740,9 +9250,9 @@ function renderPostQuestion() {
         currentUser.currentTopicIdx = 0;
         currentUser.currentTopic = topicTitles[activeUnitId + 1][0];
       }
-      addXpReward(earnedXp, "จบแบบทดสอบหลังเรียน");
-      recordUserActivity("post_test", activeUnitId, `จบแบบทดสอบหลังเรียน หน่วยที่ ${activeUnitId} ได้ ${currentQuizScore}/10 (+${earnedXp} XP)`);
-      trackDailyQuestProgress('studyOrQuiz');
+      addXpReward(earnedXp, "จบแบบทดสอบหลังเรียน", { deferSave: true });
+      recordUserActivity("post_test", activeUnitId, `จบแบบทดสอบหลังเรียน หน่วยที่ ${activeUnitId} ได้ ${currentQuizScore}/10 (+${earnedXp} XP)`, { deferSave: true });
+      trackDailyQuestProgress('studyOrQuiz', null, { deferSave: true });
       saveCurrentProgress();
       renderHomeDashboard();
     }
@@ -6776,6 +9286,7 @@ function renderPostQuestion() {
 
   quizTimeLeft = 20;
   document.getElementById("postTimer").innerText = quizTimeLeft;
+  clearInterval(quizTimer);
   quizTimer = setInterval(() => {
     quizTimeLeft--;
     document.getElementById("postTimer").innerText = quizTimeLeft;
@@ -6849,9 +9360,21 @@ function renderTeacherReportTable() {
       <td>${formatScoreBadge(st, 5)}</td>
       <td><b style="color:#4F46E5;">${totalPostScore} / 50</b></td>
       <td>
-        <button class="btn btn-warning" style="min-height:28px; padding:2px 8px; font-size:0.75rem;" onclick="resetStudentProgress('${escapeHTML(st.email)}')">
-          ${getSymbolIcon('refreshCw', 13)} รีเซ็ต
-        </button>
+        <div class="teacher-row-actions">
+          <button type="button" class="btn btn-warning" style="min-height:28px; padding:2px 8px; font-size:0.75rem;"
+            data-key="${escapeHTML(st.uid || st.email || '')}"
+            data-email="${escapeHTML(st.email || '')}"
+            onclick="resetStudentProgress(this.dataset.key, this.dataset.email)">
+            ${getSymbolIcon('refreshCw', 13)} รีเซ็ต
+          </button>
+          <button type="button" class="btn btn-danger" style="min-height:28px; padding:2px 8px; font-size:0.75rem; white-space:nowrap; flex-shrink:0;"
+            data-key="${escapeHTML(st.uid || st.email || '')}"
+            data-name="${escapeHTML(st.name || '')}"
+            data-email="${escapeHTML(st.email || '')}"
+            onclick="deleteStudentAccount(this.dataset.key, this.dataset.name, this.dataset.email)">
+            ${getSymbolIcon('trash', 13)} ลบบัญชี
+          </button>
+        </div>
       </td>
     `;
     tbody.appendChild(tr);
@@ -6878,32 +9401,45 @@ function formatScoreBadge(st, u) {
   return `${pre} / ${postBadge}`;
 }
 
-async function resetStudentProgress(email) {
+async function resetStudentProgress(targetKey, displayLabel = "") {
+  const label = displayLabel || targetKey;
   const ok = await showConfirmModal({
     title: "รีเซ็ตผลการเรียนนักเรียน",
-    message: `คุณต้องการรีเซ็ตคะแนนและบทเรียนของ ${email} หรือไม่?`,
+    message: `คุณต้องการรีเซ็ตคะแนนและบทเรียนของ ${label} หรือไม่?`,
     confirmText: "รีเซ็ตคะแนน",
     danger: true
   });
   if (!ok) return;
+
+  if (DataService.Cloud.isCloudActive()) {
+    try {
+      await DataService.Cloud.resetStudentInCloud(targetKey);
+      showToast(`รีเซ็ตผลการเรียนบน Cloud ของ ${label} สำเร็จแล้ว`, "success");
+    } catch (err) {
+      showToast(`รีเซ็ตผลการเรียนไม่สำเร็จ: ${err.message || err}`, "error");
+    }
+    return;
+  }
+
   const db = DataService.Users.getAll();
-  if (db[email]) {
-    db[email].units = createEmptyUnitsMap();
-    db[email].currentUnit = 1;
-    db[email].currentTopicIdx = 0;
-    db[email].currentTopic = "1.1 ยุคและระดับของภาษาคอมพิวเตอร์";
-    db[email].activityHistory = [];
-    db[email].badges = ["first_step"];
-    db[email].claimedLabXp = [];
-    db[email].completedTeacherQuests = [];
-    db[email].customRewards = [];
-    db[email].kahootGamesPlayed = 0;
-    db[email].watchedShortsAllTime = [];
-    db[email].commentedShortsCount = 0;
-    db[email].sharedShortsCount = 0;
+  if (db[targetKey]) {
+    db[targetKey].units = createEmptyUnitsMap();
+    db[targetKey].xp = 0;
+    db[targetKey].currentUnit = 1;
+    db[targetKey].currentTopicIdx = 0;
+    db[targetKey].currentTopic = "1.1 ยุคและระดับของภาษาคอมพิวเตอร์";
+    db[targetKey].activityHistory = [];
+    db[targetKey].badges = ["first_step"];
+    db[targetKey].claimedLabXp = [];
+    db[targetKey].completedTeacherQuests = [];
+    db[targetKey].customRewards = [];
+    db[targetKey].kahootGamesPlayed = 0;
+    db[targetKey].watchedShortsAllTime = [];
+    db[targetKey].commentedShortsCount = 0;
+    db[targetKey].sharedShortsCount = 0;
     DataService.Users.saveAll(db);
-    if (currentUser.isLoggedIn && currentUser.email.toLowerCase() === email.toLowerCase()) {
-      currentUser = normalizeUserRecord(db[email]);
+    if (currentUser.isLoggedIn && currentUser.email.toLowerCase() === targetKey.toLowerCase()) {
+      currentUser = normalizeUserRecord(db[targetKey]);
       updateTopAccountWidget();
       renderUnitCards();
       renderHomeDashboard();
@@ -6912,6 +9448,85 @@ async function resetStudentProgress(email) {
     }
     renderTeacherReportTable();
     showToast("รีเซ็ตผลการเรียนของนักเรียนสำเร็จแล้ว", "success");
+  }
+}
+
+async function deleteStudentAccount(targetKey, studentName = "", studentEmail = "") {
+  if (!isShortTeacherAuthenticated()) {
+    showToast("เฉพาะบัญชีครูผู้สอนเท่านั้นที่สามารถลบบัญชีผู้เรียนได้", "error");
+    return;
+  }
+  if (!targetKey) {
+    showToast("ไม่พบรหัสผู้เรียนที่ต้องการลบ", "error");
+    return;
+  }
+
+  const isCloud = DataService.Cloud.isCloudActive();
+  const displayName = (studentName || "").trim() || "ผู้เรียน";
+  const displayEmail = (studentEmail || "").trim() || targetKey;
+
+  // Guard against deleting teacher accounts
+  if (isCloud) {
+    const cachedTarget = (cloudRealtimeState.usersMap && cloudRealtimeState.usersMap[targetKey]) || null;
+    if ((cachedTarget && cachedTarget.role === 'teacher') || (currentUser && currentUser.uid === targetKey)) {
+      showToast("ไม่อนุญาตให้ลบบัญชีครูผู้สอน", "error");
+      return;
+    }
+  } else {
+    const dbCheck = DataService.Users.getAll();
+    const matchedKey = Object.keys(dbCheck).find(k =>
+      k === targetKey || k.toLowerCase() === String(displayEmail).toLowerCase()
+    );
+    if (matchedKey && dbCheck[matchedKey] && dbCheck[matchedKey].role === 'teacher') {
+      showToast("ไม่อนุญาตให้ลบบัญชีครูผู้สอน", "error");
+      return;
+    }
+  }
+
+  const ok = await showConfirmModal({
+    title: "ยืนยันการลบบัญชีผู้เรียนถาวร",
+    message: `คุณต้องการลบบัญชีและข้อมูลทั้งหมดของ "${displayName}" (${displayEmail}) ออกจากระบบอย่างถาวรหรือไม่? การดำเนินการนี้ไม่สามารถย้อนกลับได้`,
+    confirmText: "ลบบัญชีถาวร",
+    danger: true
+  });
+  if (!ok) return;
+
+  if (isCloud) {
+    try {
+      await DataService.Cloud.deleteStudentInCloud(targetKey);
+      renderTeacherReportTable();
+      if (typeof renderTop5Leaderboard === 'function') renderTop5Leaderboard();
+      if (typeof renderHomeDashboard === 'function') renderHomeDashboard();
+      playSfx('pop');
+      showToast(`ลบบัญชีของ ${displayName} (${displayEmail}) ออกจากระบบ Cloud เรียบร้อยแล้ว`, "success");
+    } catch (err) {
+      showToast(`ไม่สามารถลบบัญชีผู้เรียนได้: ${err.message || err}`, "error");
+    }
+    return;
+  }
+
+  try {
+    const db = DataService.Users.getAll();
+    const resolvedKey = Object.keys(db).find(k =>
+      k === targetKey || k.toLowerCase() === String(displayEmail).toLowerCase()
+    );
+    if (!resolvedKey || !db[resolvedKey]) {
+      showToast("ไม่พบข้อมูลบัญชีผู้เรียนนี้ในเครื่อง", "warning");
+      return;
+    }
+    if (db[resolvedKey].role === 'teacher') {
+      showToast("ไม่อนุญาตให้ลบบัญชีครูผู้สอน", "error");
+      return;
+    }
+    delete db[resolvedKey];
+    DataService.Users.saveAll(db);
+    renderTeacherReportTable();
+    if (typeof renderTop5Leaderboard === 'function') renderTop5Leaderboard();
+    if (typeof renderHomeDashboard === 'function') renderHomeDashboard();
+    playSfx('pop');
+    showToast(`ลบบัญชีของ ${displayName} (${displayEmail}) ออกจากระบบเรียบร้อยแล้ว`, "success");
+  } catch (err) {
+    showToast(`ไม่สามารถลบบัญชีผู้เรียนได้: ${err.message || err}`, "error");
   }
 }
 
@@ -7016,51 +9631,28 @@ function exportTeacherReportCsv() {
   }
 }
 
-function loadMockStudentsData() {
-  const db = DataService.Users.getAll();
-  const mockList = [
-    { email: "kwan.napalai@college.ac.th", name: "ขวัญ นภาลัย", year: "ปวช.2", unit: 4, topic: "4.2 for loop", xp: 620, pre: [7, 8, 6, 8, null], post: [9, 9, 8, null, null] },
-    { email: "somchai.code@college.ac.th", name: "สมชาย มุ่งมั่นโค้ด", year: "ปวช.3", unit: 5, topic: "5.5 ฟังก์ชันสตริง", xp: 890, pre: [8, 7, 8, 9, 8], post: [10, 10, 9, 10, 10] },
-    { email: "piyapat.dev@college.ac.th", name: "ปิยะพัฒน์ สายสร้าง", year: "ปวส.1", unit: 2, topic: "2.3 ชนิดข้อมูลพื้นฐาน", xp: 240, pre: [5, 6, null, null, null], post: [8, null, null, null, null] },
-    { email: "ananda.tech@college.ac.th", name: "อนันดา พัฒนาการ", year: "ปวช.1", unit: 3, topic: "3.4 คำสั่ง else if", xp: 410, pre: [6, 7, 5, null, null], post: [8, 9, null, null, null] }
-  ];
-
-  mockList.forEach(m => {
-    db[m.email] = normalizeUserRecord({
-      email: m.email,
-      name: m.name,
-      year: m.year,
-      passwordHash: hashPassword("1234"),
-      role: "student",
-      isLoggedIn: false,
-      xp: m.xp,
-      currentUnit: m.unit,
-      currentTopic: m.topic,
-      units: {
-        1: { preScore: m.pre[0], postScore: m.post[0], preDone: true, postDone: m.post[0] !== null, contentRead: true, unlockedTopicIdx: 4, lastTopicIdx: 4 },
-        2: { preScore: m.pre[1], postScore: m.post[1], preDone: m.pre[1] !== null, postDone: m.post[1] !== null, contentRead: m.post[1] !== null, unlockedTopicIdx: m.post[1] !== null ? 4 : 2, lastTopicIdx: 2 },
-        3: { preScore: m.pre[2], postScore: m.post[2], preDone: m.pre[2] !== null, postDone: m.post[2] !== null, contentRead: m.post[2] !== null, unlockedTopicIdx: m.post[2] !== null ? 4 : 1, lastTopicIdx: 1 },
-        4: { preScore: m.pre[3], postScore: m.post[3], preDone: m.pre[3] !== null, postDone: m.post[3] !== null, contentRead: m.post[3] !== null, unlockedTopicIdx: m.post[3] !== null ? 4 : 1, lastTopicIdx: 1 },
-        5: { preScore: m.pre[4], postScore: m.post[4], preDone: m.pre[4] !== null, postDone: m.post[4] !== null, contentRead: m.post[4] !== null, unlockedTopicIdx: m.post[4] !== null ? 4 : 0, lastTopicIdx: 0 }
-      }
-    });
-  });
-
-  DataService.Users.saveAll(db);
-  renderTeacherReportTable();
-  renderHomeDashboard();
-  playSfx('success');
-  showToast("เติมข้อมูลนักเรียนตัวอย่างเรียบร้อยแล้ว", "success");
-}
-
 async function clearAllStudentData() {
+  const isCloud = DataService.Cloud.isCloudActive();
   const ok = await showConfirmModal({
-    title: "ล้างข้อมูลคะแนนนักเรียนทั้งหมด",
-    message: "ข้อมูลคะแนนสอบของนักเรียนจะถูกลบออกทั้งหมด",
-    confirmText: "ล้างข้อมูลคะแนน",
+    title: isCloud ? "รีเซ็ตคะแนนนักเรียนทุกคนบน Cloud" : "ล้างข้อมูลคะแนนนักเรียนทั้งหมด",
+    message: isCloud
+      ? "ต้องการรีเซ็ตคะแนนสอบ Pre/Post-test, XP และความคืบหน้าของนักเรียนทุกคนบน Firestore กลับเป็นเริ่มต้นหรือไม่? (บัญชีอีเมลของนักเรียนจะยังคงอยู่)"
+      : "ข้อมูลคะแนนสอบของนักเรียนจะถูกลบออกทั้งหมด",
+    confirmText: isCloud ? "รีเซ็ตคะแนนทุกคน" : "ล้างข้อมูลคะแนน",
     danger: true
   });
   if (!ok) return;
+
+  if (isCloud) {
+    try {
+      await DataService.Cloud.clearAllStudentsInCloud();
+      showToast("รีเซ็ตคะแนนและความคืบหน้านักเรียนทุกคนบน Cloud สำเร็จแล้ว", "info");
+    } catch (err) {
+      showToast(`ไม่สามารถรีเซ็ตข้อมูลนักเรียนบน Cloud ได้: ${err.message || err}`, "error");
+    }
+    return;
+  }
+
   DataService.Users.saveAll({});
   renderTeacherReportTable();
   renderHomeDashboard();
